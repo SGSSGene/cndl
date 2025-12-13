@@ -6,6 +6,7 @@
 #include "overloaded.h"
 
 #include <cstdint>
+#include <stdexcept>
 
 namespace cndl {
 
