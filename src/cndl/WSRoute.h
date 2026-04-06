@@ -148,7 +148,7 @@ public:
                 using ArgExtractor = typename SignatureChecker::ArgExtractor;
                 typename SignatureChecker::ParameterTuple args;
                 if (ArgExtractor::template extract<0>(res, args)) {
-                    return SignatureChecker::template invoke(handler, request, args);
+                    return SignatureChecker::invoke(handler, request, args);
                 }
             }
         }
@@ -165,7 +165,7 @@ public:
                 using ArgExtractor = typename SignatureChecker::ArgExtractor;
                 typename SignatureChecker::ParameterTuple args;
                 if (ArgExtractor::template extract<0>(res, args)) {
-                    return SignatureChecker::template invoke(handler, request, ws, args);
+                    return SignatureChecker::invoke(handler, request, ws, args);
                 }
             }
         } else {
