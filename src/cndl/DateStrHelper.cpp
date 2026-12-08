@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "DateStrHelper.h"
 
+#include <string>
 #include <string_view>
 #include <array>
 
@@ -12,7 +13,8 @@ using namespace std::string_view_literals;
 namespace cndl {
 
 namespace {
-constexpr auto date_format_string = "%a, %d %b %Y %H:%M:%S %Z"sv;
+// HTTP dates are always in GMT (RFC 9110, IMF-fixdate)
+constexpr auto date_format_string = "%a, %d %b %Y %H:%M:%S GMT"sv;
 }
 
 std::string mkdatestr(struct tm const& tm) {
@@ -23,13 +25,14 @@ std::string mkdatestr(struct tm const& tm) {
 
 std::string mkdatestr(struct timespec const& ts) {
     struct tm tm;
-    localtime_r(&ts.tv_sec, &tm);
+    gmtime_r(&ts.tv_sec, &tm);
     return mkdatestr(tm);
 }
 
 struct tm parsedatestr(std::string_view str) {
     struct tm req_tm{};
-    strptime(str.data(), date_format_string.data(), &req_tm);
+    std::string s{str}; // strptime needs a null-terminated string
+    strptime(s.c_str(), date_format_string.data(), &req_tm);
     return req_tm;
 }
 
