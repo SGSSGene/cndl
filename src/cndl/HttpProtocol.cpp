@@ -110,7 +110,7 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                     auto header_str = std::string_view{reinterpret_cast<char const*>(received.begin()), header_end_idx+2};
                     // consume the header before parsing it, so a malformed header can not be parsed again
                     consumed += header_end_idx+4;
-                    received = received.substr(consumed);
+                    received = received.substr(header_end_idx+4);
                     try {
                         header = parse_header(header_str);
                     } catch (...) {
