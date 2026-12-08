@@ -150,6 +150,7 @@ public:
                 if (ArgExtractor::template extract<0>(res, args)) {
                     return SignatureChecker::invoke(handler, request, args);
                 }
+                return false; // the URL arguments could not be converted to canOpen's parameter types
             }
         }
         return success;
