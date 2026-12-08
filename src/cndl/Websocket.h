@@ -50,7 +50,7 @@ struct Websocket : ProtocolHandler {
 
     using ProtocolHandler::ProtocolHandler;
 
-    virtual ~Websocket() = default;
+    virtual ~Websocket();
 
     // called from the IO loop
     ConsumeResult onDataReceived(ByteView received) override;
@@ -94,11 +94,16 @@ private:
         TimePoint last_ping_ts{};
         TimePoint last_pong_ts{};
 
-        std::mutex mutex{};
-        
+        // the timer callbacks share ownership of this state, they must not touch the Websocket after it is gone:
+        // owner is reset (under mutex) when auto ping is stopped or the Websocket is destroyed
+        Websocket* owner{nullptr};
+        simplyfile::Epoll* loop{nullptr};
+        std::recursive_mutex mutex{}; // recursive: a timer callback holding it may call close(), which stops auto ping
+
         PingTimers() {}
     };
-    std::optional<PingTimers> auto_ping;
+    std::shared_ptr<PingTimers> auto_ping;
+    void stopAutoPing();
 };
 
 struct WebsocketHandler {

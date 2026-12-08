@@ -121,13 +121,27 @@ Websocket::ConsumeResult Websocket::onDataReceived(ByteView bv) {
     return Websocket::ConsumeResult{consumed, ProtocolChange{}};
 }
 
+Websocket::~Websocket() {
+    stopAutoPing();
+}
+
 void Websocket::onPeerClose() {
     handler->onClose(*this);
-    if (auto_ping) {
-        auto& loop = connection_handler->getIOLoop();
-        loop.rmFD(auto_ping->ping_timer, false);
-        loop.rmFD(auto_ping->timeout_timer, false);
+    stopAutoPing();
+}
+
+void Websocket::stopAutoPing() {
+    if (not auto_ping) {
+        return;
     }
+    auto state = std::move(auto_ping);
+    {
+        // waits for a running timer callback (which holds the mutex while using owner) to finish
+        std::lock_guard lock{state->mutex};
+        state->owner = nullptr;
+    }
+    state->loop->rmFD(state->ping_timer, false);
+    state->loop->rmFD(state->timeout_timer, false);
 }
 
 void Websocket::send(BinMessage message, OpCode opcode, bool fin, AfterSentCB on_after_sent) {
@@ -191,12 +205,7 @@ void Websocket::close(CloseCode code,AnyMessage reason) {
             return BinMessage{reinterpret_cast<std::byte const*>(msg.data()), msg.size()};
     }}, reason);
 
-    if (auto_ping) {
-        auto& loop = connection_handler->getIOLoop();
-        std::lock_guard lock{auto_ping->mutex};
-        loop.rmFD(auto_ping->ping_timer, false);
-        loop.rmFD(auto_ping->timeout_timer, false);
-    }
+    stopAutoPing();
 
     std::vector<std::byte> payload;
     payload.reserve(bm.size() + 2);
@@ -211,26 +220,41 @@ void Websocket::close(CloseCode code,AnyMessage reason) {
 
 void Websocket::setAutoPing(std::chrono::milliseconds ping_interval, std::chrono::milliseconds timeout) {
     auto& loop = connection_handler->getIOLoop();
-    if (auto_ping) {
-        std::lock_guard lock{auto_ping->mutex};
-        loop.rmFD(auto_ping->ping_timer, false);
-        loop.rmFD(auto_ping->timeout_timer, false);
-    }
-    auto_ping.emplace();
+    stopAutoPing();
 
-    std::lock_guard lock{auto_ping->mutex};
-    auto_ping->ping_timer.reset(std::chrono::duration_cast<PingTimers::Duration>(ping_interval));
+    // the callbacks only capture the shared state, never `this` directly
+    auto state = std::make_shared<PingTimers>();
+    state->owner = this;
+    state->loop  = &loop;
 
-    loop.addFD(auto_ping->timeout_timer, [this](int){
-        close(CloseCode::normal, "ping timeout");
+    std::lock_guard lock{state->mutex};
+    state->ping_timer.reset(std::chrono::duration_cast<PingTimers::Duration>(ping_interval));
+
+    loop.addFD(state->timeout_timer, [state](int){
+        std::lock_guard lock{state->mutex};
+        if (state->owner) {
+            state->owner->close(CloseCode::normal, "ping timeout");
+        }
     }, EPOLLIN|EPOLLET);
 
-    loop.addFD(auto_ping->ping_timer, [this, timeout](int){
-        ping("ping?", [this, timeout]{
-            auto_ping->timeout_timer.reset(timeout, true);
+    loop.addFD(state->ping_timer, [state, timeout](int){
+        std::lock_guard lock{state->mutex};
+        state->ping_timer.getElapsed(); // clear the ping timer
+        if (not state->owner) {
+            return;
+        }
+        // the ping might be sent after the Websocket is gone, so only hold a weak reference
+        state->owner->ping("ping?", [weak_state = std::weak_ptr{state}, timeout]{
+            if (auto s = weak_state.lock()) {
+                std::lock_guard lock{s->mutex};
+                if (s->owner) {
+                    s->timeout_timer.reset(timeout, true);
+                }
+            }
         });
-        auto_ping->ping_timer.getElapsed(); // clear the ping timer
     }, EPOLLIN|EPOLLET);
+
+    auto_ping = std::move(state);
 }
 
 
