@@ -61,7 +61,7 @@ struct Websocket : ProtocolHandler {
     void send(AnyMessage message, AfterSentCB on_after_sent={});
     void ping(AnyMessage message, AfterSentCB on_after_sent={}); // max payload length is 125
 
-    void close(CloseCode code=CloseCode::normal, AnyMessage reason="");
+    void close(CloseCode code=CloseCode::normal, AnyMessage reason=""); // max reason length is 123
 
     void setHandler(WebsocketHandler* new_handler) {
         handler = new_handler;

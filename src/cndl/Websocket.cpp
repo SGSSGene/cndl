@@ -272,14 +272,14 @@ void Websocket::ping(AnyMessage message, AfterSentCB on_after_sent) {
 void Websocket::close(CloseCode code,AnyMessage reason) {
     BinMessage bm = std::visit(detail::overloaded{
         [](BinMessage msg) {
-            if (msg.size() > 125) {
-                throw std::invalid_argument("close payload too long");
+            if (msg.size() > 123) {
+                throw std::invalid_argument("close reason too long"); // 125 bytes control frame payload minus 2 bytes close code
             }
             return msg;
         },
         [](TextMessage msg) {
-            if (msg.size() > 125) {
-                throw std::invalid_argument("close payload too long");
+            if (msg.size() > 123) {
+                throw std::invalid_argument("close reason too long"); // 125 bytes control frame payload minus 2 bytes close code
             }
             return BinMessage{reinterpret_cast<std::byte const*>(msg.data()), msg.size()};
     }}, reason);
