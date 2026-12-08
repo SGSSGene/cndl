@@ -54,15 +54,20 @@ struct IdleGuard {
     std::mutex mutex;
     int fd{-1}; // the connection's socket; -1 once the connection is closing (its fd number may be reused)
     simplyfile::Timer timer{tick};
+    simplyfile::Epoll* epoll{nullptr};
     std::atomic<bool> received{false}; // since the last tick
     std::atomic<bool> sent{false};     // since the last tick
     int idle_ticks{0};
     int ticks_without_reply{0};
 
     void onTick() {
-        std::lock_guard lock{mutex};
+        std::unique_lock lock{mutex};
         timer.getElapsed(); // clear the timer
         if (fd < 0) {
+            // the connection is gone without removing this timer (e.g. it was destroyed before it was added to the
+            // IO loop): remove it now; not under the mutex, rmFD must not wait for anything holding it
+            lock.unlock();
+            epoll->rmFD(timer, false);
             return;
         }
         bool r = received.exchange(false);
@@ -102,6 +107,7 @@ struct ConnectionHandler::Pimpl {
     {
         auto guard = std::make_shared<IdleGuard>();
         guard->fd = con;
+        guard->epoll = &epoll;
         epoll.addFD(guard->timer, [guard](int) { guard->onTick(); }, EPOLLIN|EPOLLET, "cndl::idle");
         idle_guard = std::move(guard);
     }
