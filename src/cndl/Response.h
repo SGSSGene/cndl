@@ -35,7 +35,7 @@ struct Response {
     std::string version {"HTTP/1.1"};
     int status_code {200};
     std::string reason_phrase {""}; // if empty, will be auto filled
-    std::multimap<std::string, std::string> fields{{"Content-Type", "text/html, charset=utf-8"}};
+    std::multimap<std::string, std::string> fields{{"Content-Type", "text/html; charset=utf-8"}};
 
     std::optional<MessageBody> message_body;
 
