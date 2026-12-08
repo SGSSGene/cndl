@@ -109,15 +109,12 @@ Request::Header::FieldMap parse_fields(std::string_view fields) {
             throw Error(400, "invalid Request-Line");
         }
 
+        std::string field_value; // an empty field value is valid (RFC 9110)
         auto field_val_beg = line.find_first_not_of(illegal_chars, colon_idx+1);
-        if (field_val_beg == std::string_view::npos) {
-            throw Error(400, "invalid Request-Line");
+        if (field_val_beg != std::string_view::npos) {
+            auto field_val_end = line.find_last_not_of(illegal_chars);
+            field_value = line.substr(field_val_beg, field_val_end-field_val_beg+1);
         }
-        auto field_val_end = line.find_last_not_of(illegal_chars);
-        if (field_val_end == std::string_view::npos || field_val_beg>field_val_end) {
-            throw Error(400, "invalid Request-Line");
-        }
-        std::string field_value{line.substr(field_val_beg, field_val_end-field_val_beg+1)};
 
         fields_map.emplace(std::move(field_name), std::move(field_value));
         pos = eol+2;
