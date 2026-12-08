@@ -135,12 +135,15 @@ Request::Header parse_header(std::string_view request) {
         throw Error(400, "invalid Request-Line");
     }
 
-    auto method_end = request.find(' ');
+    // only search within the request line, never in the header fields
+    auto request_line = request.substr(0, first_line_end);
+
+    auto method_end = request_line.find(' ');
     if (method_end == std::string_view::npos) {
         throw Error(400, "invalid Request-Line");
     }
 
-    auto URL_end = request.find(' ', method_end+1);
+    auto URL_end = request_line.find(' ', method_end+1);
     if (URL_end == std::string_view::npos) {
         throw Error(400, "invalid Request-Line");
     }
@@ -151,7 +154,7 @@ Request::Header parse_header(std::string_view request) {
     header.url = url_unescape(raw_url);
     // split off the query before unescaping, an encoded '?' (%3F) belongs to the path
     header.resource = url_unescape(raw_url.substr(0, raw_url.find('?')));
-    header.version = request.substr(URL_end+1, first_line_end-URL_end-1);
+    header.version = request_line.substr(URL_end+1);
 
     auto trailer_idx = raw_url.find('?');
     if (trailer_idx != std::string_view::npos and trailer_idx + 1 < raw_url.size()) {
