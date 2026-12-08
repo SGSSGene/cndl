@@ -270,7 +270,10 @@ std::vector<std::byte> Response::serialize() const {
     }
 
     if (reason_phrase.empty()) {
-        append_str(serialized, code2reason.at(status_code));
+        // the reason phrase is optional (RFC 9112), leave it empty for codes we do not know
+        if (auto it = code2reason.find(status_code); it != code2reason.end()) {
+            append_str(serialized, it->second);
+        }
     } else {
         append_str(serialized, reason_phrase);
     }
