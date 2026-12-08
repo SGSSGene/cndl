@@ -212,6 +212,8 @@ Response::Response(Error const& from_error, ErrorBodyGenerator pageGenerator)
         std::transform(begin(body), end(body), std::back_inserter(*message_body), [](char c) { return std::byte{static_cast<unsigned char>(c)}; });
     } else {
         std::string_view what{from_error.what()};
+        fields.erase("Content-Type");
+        fields.emplace("Content-Type", "text/plain; charset=utf-8");
         message_body.emplace();
         std::transform(begin(what), end(what), std::back_inserter(*message_body), [](char c) { return std::byte{static_cast<unsigned char>(c)}; });
     }
