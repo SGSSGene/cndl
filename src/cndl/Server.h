@@ -9,16 +9,18 @@
 
 #include <mutex>
 
+#include <sys/socket.h>
+
 namespace cndl {
 
 struct Server {
-    Server(simplyfile::Host const& host, simplyfile::Epoll& epoll, int backlog=0);
+    Server(simplyfile::Host const& host, simplyfile::Epoll& epoll, int backlog=SOMAXCONN);
     Server(simplyfile::Epoll& epoll);
     ~Server();
     Server(Server&&) noexcept;
     Server& operator=(Server&&) noexcept;
 
-    void listen(simplyfile::Host const& host, int backlog=0);
+    void listen(simplyfile::Host const& host, int backlog=SOMAXCONN);
 
     Dispatcher& getDispatcher();
 

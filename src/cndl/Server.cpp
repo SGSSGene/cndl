@@ -5,6 +5,12 @@
 #include "ConnectionHandler.h"
 
 #include <list>
+#include <optional>
+#include <stdexcept>
+
+#include <fcntl.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 namespace cndl {
 
@@ -14,6 +20,11 @@ struct Server::Pimpl {
     std::list<simplyfile::ServerSocket> server_sockets;
 
     simplyfile::Epoll& m_epoll;
+
+    // reserved file descriptor: when the process runs out of fds, it is released to accept and drop the pending
+    // connection; otherwise that connection stays in the backlog and accepting is retried forever
+    int spare_fd{::open("/dev/null", O_RDONLY | O_CLOEXEC)};
+
     Pimpl(simplyfile::Epoll& epoll) : m_epoll{epoll} {
     }
 
@@ -21,25 +32,49 @@ struct Server::Pimpl {
         for (auto& ss : server_sockets) {
             m_epoll.rmFD(ss, true);
         }
+        if (spare_fd >= 0) {
+            ::close(spare_fd);
+        }
+    }
+
+    void drop_pending_connection(simplyfile::ServerSocket const& ss) {
+        if (spare_fd >= 0) {
+            ::close(spare_fd);
+        }
+        if (int fd = ::accept(ss, nullptr, nullptr); fd >= 0) {
+            ::close(fd);
+        }
+        spare_fd = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
     }
 
     void listen(simplyfile::Host const& host, int backlog) {
         auto& ss = server_sockets.emplace_back(host);
         ss.setFlags(O_NONBLOCK);
         m_epoll.addFD(ss, [this, &ss](int flags) {
-            if (flags != EPOLLIN) {
+            if (not (flags & EPOLLIN)) {
+                // an error/hang up on the listening socket without pending connections: it is unusable
                 m_epoll.rmFD(ss, false);
                 return;
             }
             while (true) {
-                auto client = ss.accept();
-                if (not client.valid()) {
+                auto client = [&]() -> std::optional<simplyfile::ClientSocket> {
+                    try {
+                        return ss.accept();
+                    } catch (std::runtime_error const&) {
+                        return std::nullopt; // e.g. EMFILE/ENFILE: out of file descriptors
+                    }
+                }();
+                if (not client) {
+                    drop_pending_connection(ss);
+                    break; // rearm below, so remaining connections are retried
+                }
+                if (not client->valid()) {
                     break;
                 }
-                client.setFlags(O_NONBLOCK);
+                client->setFlags(O_NONBLOCK);
 
-                int fd = client;
-                m_epoll.addFD(fd, ConnectionHandler{std::move(client), m_epoll, dispatcher}, EPOLLIN|EPOLLHUP|EPOLLRDHUP|EPOLLONESHOT, "cndl::io");
+                int fd = *client;
+                m_epoll.addFD(fd, ConnectionHandler{std::move(*client), m_epoll, dispatcher}, EPOLLIN|EPOLLHUP|EPOLLRDHUP|EPOLLONESHOT, "cndl::io");
             }
             m_epoll.modFD(ss, EPOLLIN|EPOLLONESHOT);
         }, EPOLLIN|EPOLLONESHOT, "cndl::accept");
