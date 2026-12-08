@@ -22,3 +22,9 @@ TEST_CASE("base64 round trip", "[base64]") {
     CHECK(cndl::base64_encode(bytes("foobar")) == "Zm9vYmFy");
     CHECK(cndl::base64_encode(bytes("fo")) == "Zm8=");
 }
+
+TEST_CASE("base64_decode stops at characters outside the alphabet", "[base64]") {
+    CHECK(to_string(cndl::base64_decode("Zm9v<<<<")) == "foo"); // '<' used to decode as 0
+    CHECK(to_string(cndl::base64_decode("Zm9v-_8=")) == "foo"); // url-safe characters are not standard base64
+    CHECK(to_string(cndl::base64_decode("Zm9vYg==")) == "foob");
+}
