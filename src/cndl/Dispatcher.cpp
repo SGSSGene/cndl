@@ -58,8 +58,8 @@ Response Dispatcher::route(Request const& request) noexcept {
         }
     } catch (Error const& err) {
         return Response(err, pimpl->error_body_generator);
-    } catch (std::exception const& err) {
-        return Error{500, err.what()};
+    } catch (std::exception const&) {
+        return Error{500, "internal server error"}; // do not leak internal error messages to the client
     } catch (...) {
         return Error{500, "uncaught error"};
     }

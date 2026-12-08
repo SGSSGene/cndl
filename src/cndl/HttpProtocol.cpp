@@ -198,8 +198,9 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
             if (err.code() >= 500) {
                 protocol_change = nullptr; // this means no further data will be passes to this connection_handler
             }
-        } catch (std::runtime_error const& err) {
-            connection_handler->write(Response(Error{500, err.what()}, dispatcher.getErrorBodyGenerator()).serialize());
+        } catch (std::runtime_error const&) {
+            // do not leak internal error messages to the client
+            connection_handler->write(Response(Error{500, "internal server error"}, dispatcher.getErrorBodyGenerator()).serialize());
             protocol_change = nullptr; // this means no further data will be passes to this connection_handler
         } catch (...) {
             connection_handler->write(Response(Error{500, "uncaught error"}, dispatcher.getErrorBodyGenerator()).serialize());
