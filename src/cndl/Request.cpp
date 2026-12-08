@@ -75,9 +75,9 @@ std::vector<FieldVal> extractFieldVals(std::string_view str, std::string_view de
         }
         auto eq_sign = chunk.find('=');
         if (eq_sign != std::string_view::npos) {
-            fields.emplace_back(std::make_pair(url_unescape(remove_quots(chunk.substr(0, eq_sign))), url_unescape(remove_quots(chunk.substr(eq_sign+1)))));
+            fields.emplace_back(std::make_pair(std::string{remove_quots(chunk.substr(0, eq_sign))}, std::string{remove_quots(chunk.substr(eq_sign+1))}));
         } else {
-            fields.emplace_back(url_unescape(std::string{remove_quots(chunk)}));
+            fields.emplace_back(std::string{remove_quots(chunk)});
         }
 
         if (end == std::string::npos) {
@@ -149,7 +149,8 @@ Request::Header parse_header(std::string_view request) {
 
     header.method = request.substr(0, method_end);
     header.url = url_unescape(raw_url);
-    header.resource = header.url.substr(0, header.url.find('?'));
+    // split off the query before unescaping, an encoded '?' (%3F) belongs to the path
+    header.resource = url_unescape(raw_url.substr(0, raw_url.find('?')));
     header.version = request.substr(URL_end+1, first_line_end-URL_end-1);
 
     auto trailer_idx = raw_url.find('?');
@@ -157,17 +158,22 @@ Request::Header parse_header(std::string_view request) {
         std::string_view args_part = raw_url.substr(trailer_idx+1); // drop the '?'
         args_part = args_part.substr(0, args_part.find('#'));
 
+        // query components encode spaces as '+' (application/x-www-form-urlencoded)
+        auto query_unescape = [](std::string str) {
+            std::replace(begin(str), end(str), '+', ' ');
+            return url_unescape(str);
+        };
         auto fields = extractFieldVals(args_part, "&"sv);
         for (auto const& f: fields) {
             std::visit(detail::overloaded{
                 [&](KV_Pair const& pair) {
                     header.url_args.emplace(
-                        url_unescape(pair.first),
-                        url_unescape(pair.second));
+                        query_unescape(pair.first),
+                        query_unescape(pair.second));
                 },
                 [&](std::string const& str) {
                     header.url_args.emplace(
-                        url_unescape(str),
+                        query_unescape(str),
                         "");
                 }
             }, f);
