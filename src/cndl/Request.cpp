@@ -18,14 +18,14 @@ std::string url_unescape(std::string_view str) {
         if (pos == std::string_view::npos) {
             break;
         }
-        if (pos > str.size()-2) {
+        auto is_hex = [](char c) {
+            return (c >= '0' and c <= '9') or (c >= 'a' and c <= 'f') or (c >= 'A' and c <= 'F');
+        };
+        if (pos + 2 >= str.size() or not is_hex(str[pos+1]) or not is_hex(str[pos+2])) {
             throw Error(400, "Bad URL escaping");
         }
         int val{};
-        auto res =std::from_chars(&str[pos+1], &str[pos+3], val, 16);
-        if (res.ec == std::errc::invalid_argument) {
-            throw Error(400, "Bad URL escaping");
-        }
+        std::from_chars(str.data()+pos+1, str.data()+pos+3, val, 16);
         unescaped += char(val);
         start = pos+3;
     }
