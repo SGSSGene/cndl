@@ -54,7 +54,7 @@ constexpr std::byte operator"" _b(unsigned long long v){
 
 
 Websocket::ConsumeResult Websocket::onDataReceived(ByteView bv) {
-    int consumed = 0;
+    std::size_t consumed = 0;
     while (true) {
         if (bv.size() < 6) { // min length of a message
             break;
@@ -101,7 +101,7 @@ Websocket::ConsumeResult Websocket::onDataReceived(ByteView bv) {
         }
 
         bv = bv.substr(2);
-        int cur_consumed = 2;
+        std::size_t cur_consumed = 2;
         if (payload_len == 126) {
             payload_len = (std::to_integer<std::uint64_t>(bv[0])<<8) | (std::to_integer<std::uint64_t>(bv[1])<<0);
             bv = bv.substr(2);

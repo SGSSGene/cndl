@@ -16,7 +16,7 @@ struct ProtocolHandler {
     using ByteBuf = std::vector<std::byte>;
     using ByteView = std::basic_string_view<std::byte>;
     using ProtocolChange = std::optional<std::unique_ptr<ProtocolHandler>>;
-    using ConsumeResult = std::pair<int, ProtocolChange>;
+    using ConsumeResult = std::pair<std::size_t, ProtocolChange>;
 
     ProtocolHandler(ConnectionHandler* handler) : connection_handler{handler} {}
     virtual ~ProtocolHandler() = default;

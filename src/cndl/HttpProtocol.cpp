@@ -91,7 +91,7 @@ ProtocolHandler::ProtocolChange connection_upgrade(Request const& request, Conne
 }
 
 HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
-    int consumed = 0;
+    std::size_t consumed = 0;
     auto& dispatcher = connection_handler->getDispatcher();
     ProtocolHandler::ProtocolChange protocol_change;
 
