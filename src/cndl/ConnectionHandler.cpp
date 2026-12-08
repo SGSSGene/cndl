@@ -117,18 +117,16 @@ struct ConnectionHandler::Pimpl {
                 }
                 transmit_jobs.erase(job);
             }
-
-            // if there is nothing to send and no protocol to listen (i.e., when we have flushed all data) bail out
-            // the protocol could change during the handling of a callback
-            if (not protocol) { 
-                close(false);
-            }
         }
 
         {
             std::lock_guard lock{transmit_job_mutex};
             if (not transmit_jobs.empty()) {
                 mod_flags |= EPOLLOUT;
+            } else if (not protocol and con.valid()) {
+                // everything has been flushed and there is no protocol to pass data to (anymore): we are done
+                // (the protocol could also have changed during the handling of a callback)
+                close(false);
             }
         }
 
