@@ -114,7 +114,7 @@ public:
         if (extract<0>(match, args)) {
             return invoke(request, args, std::index_sequence_for<Args...>());
         }
-        throw Error(500);
+        throw Error(404);
     }
 };
 
