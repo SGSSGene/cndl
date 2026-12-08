@@ -81,6 +81,7 @@ private:
     WebsocketHandler* handler{nullptr};
     std::vector<std::byte> frag_buffer;
     OpCode cur_opcode{};
+    bool in_fragmented_message{false}; // a text/binary frame without FIN was received, continuations follow
 
     struct PingTimers {
         using Clock = std::chrono::high_resolution_clock;

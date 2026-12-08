@@ -12,6 +12,40 @@ namespace cndl {
 
 namespace {
 constexpr std::uint64_t max_message_size = 16 * 1024 * 1024; // max size of a (reassembled) message
+
+// text messages must be valid UTF-8 (RFC 6455, 8.1): no overlong encodings, surrogates or code points > U+10FFFF
+bool is_valid_utf8(std::basic_string_view<std::byte> s) {
+    std::size_t i{0};
+    while (i < s.size()) {
+        auto c = std::to_integer<std::uint32_t>(s[i]);
+        if (c < 0x80) {
+            ++i;
+            continue;
+        }
+        std::size_t len{};
+        std::uint32_t cp{};
+        if      ((c & 0xE0) == 0xC0) { len = 2; cp = c & 0x1F; }
+        else if ((c & 0xF0) == 0xE0) { len = 3; cp = c & 0x0F; }
+        else if ((c & 0xF8) == 0xF0) { len = 4; cp = c & 0x07; }
+        else { return false; }
+        if (i + len > s.size()) {
+            return false;
+        }
+        for (std::size_t k{1}; k < len; ++k) {
+            auto cc = std::to_integer<std::uint32_t>(s[i+k]);
+            if ((cc & 0xC0) != 0x80) {
+                return false;
+            }
+            cp = (cp << 6) | (cc & 0x3F);
+        }
+        if ((len == 2 and cp < 0x80) or (len == 3 and cp < 0x800) or (len == 4 and cp < 0x10000)
+            or cp > 0x10FFFF or (cp >= 0xD800 and cp <= 0xDFFF)) {
+            return false;
+        }
+        i += len;
+    }
+    return true;
+}
 }
 
 constexpr std::byte operator"" _b(unsigned long long v){
@@ -36,6 +70,29 @@ Websocket::ConsumeResult Websocket::onDataReceived(ByteView bv) {
         bool fin = 0_b != (bv[0] & 0x80_b);
         auto opcode = static_cast<OpCode>(bv[0] & 0x0f_b);
         std::uint64_t payload_len = std::to_integer<int>(bv[1] & 0x7f_b);
+
+        // validate the frame header (RFC 6455, 5.2 - 5.5)
+        auto protocol_error = [&](char const* reason) {
+            close(CloseCode::protocol_error, reason);
+            return Websocket::ConsumeResult{consumed, ProtocolChange{nullptr}};
+        };
+        if ((bv[0] & 0x70_b) != 0_b) {
+            return protocol_error("reserved bits set"); // no extensions are negotiated
+        }
+        bool const is_control = opcode == OpCode::close or opcode == OpCode::ping or opcode == OpCode::pong;
+        bool const is_data    = opcode == OpCode::text or opcode == OpCode::binary;
+        if (not is_control and not is_data and opcode != OpCode::continuation) {
+            return protocol_error("unknown opcode");
+        }
+        if (is_control and (not fin or payload_len > 125)) {
+            return protocol_error("invalid control frame");
+        }
+        if (opcode == OpCode::continuation and not in_fragmented_message) {
+            return protocol_error("unexpected continuation frame");
+        }
+        if (is_data and in_fragmented_message) {
+            return protocol_error("unterminated fragmented message");
+        }
 
         // the frame header is 2 bytes + extended payload length (0, 2 or 8 bytes) + 4 bytes mask
         std::size_t header_len = 2 + (payload_len == 126 ? 2 : payload_len == 127 ? 8 : 0) + 4;
@@ -81,26 +138,39 @@ Websocket::ConsumeResult Websocket::onDataReceived(ByteView bv) {
             unmasked[i] = payload[i] ^ mask_key[i % 4];
         }
 
+        auto invalid_text = [&](ByteBuf const& text) {
+            if (is_valid_utf8({text.data(), text.size()})) {
+                return false;
+            }
+            close(CloseCode::invalid_data, "invalid utf-8 in text message");
+            return true;
+        };
+
         if (not fin) {
-            if (opcode == OpCode::text or opcode == OpCode::binary) {
-                if (frag_buffer.size()) {
-                    close(CloseCode::protocol_error, "unterminated fragmented message");
-                    return Websocket::ConsumeResult{consumed, ProtocolChange{nullptr}};
-                }
+            // control frames are never fragmented (checked above): this is a text, binary or continuation frame
+            if (is_data) {
                 // start of a fragmented message
                 cur_opcode = opcode;
+                in_fragmented_message = true;
             }
             std::copy(begin(unmasked), end(unmasked), std::back_inserter(frag_buffer));
         } else {
             if (opcode == OpCode::continuation) { // done reading fragmented message
                 std::copy(begin(unmasked), end(unmasked), std::back_inserter(frag_buffer));
+                in_fragmented_message = false;
                 if (cur_opcode == OpCode::text) {
+                    if (invalid_text(frag_buffer)) {
+                        return Websocket::ConsumeResult{consumed, ProtocolChange{nullptr}};
+                    }
                     handler->onMessage(*this, TextMessage{reinterpret_cast<char const*>(frag_buffer.data()), frag_buffer.size()});
                 } else  {
                     handler->onMessage(*this, BinMessage{frag_buffer.data(), frag_buffer.size()});
                 }
                 frag_buffer.clear();
             } else if (opcode ==  OpCode::text) {
+                    if (invalid_text(unmasked)) {
+                        return Websocket::ConsumeResult{consumed, ProtocolChange{nullptr}};
+                    }
                     handler->onMessage(*this, TextMessage{reinterpret_cast<char const*>(unmasked.data()), unmasked.size()});
             } else if (opcode ==  OpCode::binary) {
                     handler->onMessage(*this, BinMessage{unmasked.data(), unmasked.size()});
