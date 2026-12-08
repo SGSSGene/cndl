@@ -35,7 +35,7 @@ bool ignore_case_cmp(std::string_view l, std::string_view r) {
     }
 
     return std::equal(begin(l), end(l), begin(r), end(r), [](char l, char r) {
-        return ::tolower(l) == ::tolower(r);
+        return ::tolower(static_cast<unsigned char>(l)) == ::tolower(static_cast<unsigned char>(r)); // ::tolower is UB for negative values
     });
 
 }

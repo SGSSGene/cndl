@@ -33,7 +33,7 @@ std::string url_unescape(std::string_view str) {
 }
 
 std::string to_lower(std::string str) {
-    std::transform(begin(str), end(str), begin(str), ::tolower);
+    std::transform(begin(str), end(str), begin(str), [](unsigned char c) { return static_cast<char>(::tolower(c)); }); // unsigned char: ::tolower is UB for negative values
     return str;
 }
 
