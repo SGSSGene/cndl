@@ -30,10 +30,20 @@ Response Dispatcher::route(Request const& request) noexcept {
         int score{};
     };
     std::vector<URLMatchInfo> match_infos;
+    std::vector<std::string> allowed_methods; // methods of routes whose path matches but whose method does not
 
     for (auto* r : pimpl->routes) {
         auto match = r->match(request);
         if (not match) {
+            continue;
+        }
+        auto const& methods = r->getOptions().methods;
+        if (std::find(begin(methods), end(methods), request.header.method) == end(methods)) {
+            for (auto const& m : methods) {
+                if (std::find(begin(allowed_methods), end(allowed_methods), m) == end(allowed_methods)) {
+                    allowed_methods.push_back(m);
+                }
+            }
             continue;
         }
         int score = request.header.resource.size();
@@ -49,6 +59,16 @@ Response Dispatcher::route(Request const& request) noexcept {
 
     auto best_route = std::max_element(begin(match_infos), end(match_infos), [](auto const& l, auto const& r) { return l.score < r.score; });
     if (best_route == match_infos.end()) {
+        if (not allowed_methods.empty()) {
+            // the resource exists, but not for this method
+            Response response{405, pimpl->error_body_generator};
+            std::string allow;
+            for (auto const& m : allowed_methods) {
+                allow += (allow.empty() ? "" : ", ") + m;
+            }
+            response.fields.emplace("Allow", std::move(allow));
+            return response;
+        }
         return Response{404, pimpl->error_body_generator};
     }
     try {
