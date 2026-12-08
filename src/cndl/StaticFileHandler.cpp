@@ -58,6 +58,9 @@ OptResponse StaticFileHandler::operator()(Request const& request, std::string co
     if (fstat(f, &statbuf) != 0) {
         throw cndl::Error(500);
     }
+    if (not S_ISREG(statbuf.st_mode)) {
+        throw cndl::Error(404); // only regular files are served, e.g. not directories
+    }
 
     cndl::Response response;
     response.fields.emplace("cache-control", "max-age=3600, no-cache");
@@ -143,6 +146,10 @@ bool StaticFileHandler::can_serve_resource(std::string const& resource) const {
     auto path = safe_join(base_dir, resource);
     if (not path) {
         return false;
+    }
+    std::error_code ec;
+    if (not std::filesystem::is_regular_file(*path, ec)) {
+        return false; // only regular files are served, e.g. not directories
     }
     auto pat = path->native();
     std::FILE* f = std::fopen(pat.c_str(), "r");
