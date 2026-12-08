@@ -14,8 +14,19 @@ namespace {
 bool flush_job(ConnectionHandler::TransmitJob &job, ConnectionHandler::ClientSocket const& con) {
     auto& [out_buf, bytes_sent, cb] = job;
     while (bytes_sent < out_buf.size()) {
-        int w = ::send(con, out_buf.data()+bytes_sent, out_buf.size()-bytes_sent, MSG_NOSIGNAL);
-        if (w <= 0 and (errno == EWOULDBLOCK || errno == EAGAIN)) {
+        auto w = ::send(con, out_buf.data()+bytes_sent, out_buf.size()-bytes_sent, MSG_NOSIGNAL);
+        if (w < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            if (errno == EWOULDBLOCK || errno == EAGAIN) {
+                return false;
+            }
+            // the connection is broken: drop the data, the error is reported by epoll (EPOLLERR/EPOLLHUP)
+            bytes_sent = out_buf.size();
+            return true;
+        }
+        if (w == 0) {
             return false;
         }
         bytes_sent += w;
@@ -80,7 +91,12 @@ struct ConnectionHandler::Pimpl {
                 auto head = in_buf.size();
                 in_buf.resize(head+read_size);
                 int r = ::recv(con, in_buf.data()+head, read_size, 0);
-                if (r < 0 && (errno == EWOULDBLOCK || errno == EAGAIN)) {
+                if (r < 0 and errno == EINTR) {
+                    in_buf.resize(head);
+                    continue;
+                }
+                if (r <= 0) {
+                    // would block, error or EOF; errors and hang ups are reported by epoll
                     in_buf.resize(head);
                     break;
                 }
