@@ -5,6 +5,8 @@
 
 #include <simplyfile/FileDescriptor.h>
 
+#include <charconv>
+#include <limits>
 #include <optional>
 #include <string_view>
 
@@ -82,16 +84,44 @@ OptResponse StaticFileHandler::operator()(Request const& request, std::string co
     auto [it, end] = request.header.fields.equal_range("range");
     for (; it != end; ++it) {
         auto const& val = it->second;
-        const std::regex reg{R"(bytes=(\d+)-(\d*))"};
+        const std::regex reg{R"(bytes=(\d*)-(\d*))"};
         std::smatch match;
-        if (std::regex_match(val, match, reg, std::regex_constants::format_first_only)) {
-            start_offset = std::min<std::size_t>(statbuf.st_size, std::stoi(match[1]));
-            if (match[2].length()) {
-                end_offset   = std::min<std::size_t>(statbuf.st_size, std::stoi(match[2]));
+        if (std::regex_match(val, match, reg)) {
+            std::size_t const file_size = statbuf.st_size;
+            // numbers too large for size_t are clamped, they are beyond the end of any file anyway
+            auto to_number = [](auto const& sub_match) {
+                std::size_t value{};
+                auto str = sub_match.str();
+                if (std::from_chars(str.data(), str.data() + str.size(), value).ec != std::errc{}) {
+                    value = std::numeric_limits<std::size_t>::max();
+                }
+                return value;
+            };
+            std::size_t first{};
+            std::size_t end_excl{file_size};
+            if (match[1].length()) { // bytes=first-[last], last is inclusive
+                first = to_number(match[1]);
+                if (match[2].length()) {
+                    auto last = to_number(match[2]);
+                    if (last < first) {
+                        break; // invalid range: ignore the header and serve the whole file
+                    }
+                    end_excl = std::min(file_size, last == std::numeric_limits<std::size_t>::max() ? last : last + 1);
+                }
+            } else if (match[2].length()) { // bytes=-suffix_length
+                auto suffix_length = to_number(match[2]);
+                first = suffix_length == 0 ? file_size // an empty suffix is not satisfiable
+                                           : file_size - std::min(file_size, suffix_length);
+            } else {
+                break; // "bytes=-" is invalid: ignore the header
             }
-            if (start_offset > end_offset) {
-                throw cndl::Error(400);
+            if (first >= file_size) {
+                response.status_code = 416;
+                response.fields.emplace("Content-Range", std::format("bytes */{}", file_size));
+                return response;
             }
+            start_offset = first;
+            end_offset   = end_excl;
             if (start_offset != 0 or end_offset != statbuf.st_size) {
                 response.status_code = 206;
                 response.fields.emplace("Content-Range", std::format("bytes {}-{}/{}", start_offset, end_offset - 1, statbuf.st_size));
