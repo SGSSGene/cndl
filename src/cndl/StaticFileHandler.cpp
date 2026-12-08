@@ -52,7 +52,7 @@ OptResponse StaticFileHandler::operator()(Request const& request, std::string co
     }
 
     cndl::Response response;
-    response.fields.emplace("cache-control", "max-age=3600, no-cache");
+    response.fields.emplace("cache-control", "no-cache");
     response.fields.emplace("last-modified", mkdatestr(statbuf.st_mtim));
     response.fields.emplace("Accept-Ranges", "bytes");
     response.setContentTypeFromExtension(std::filesystem::path{resource}.extension().native());
