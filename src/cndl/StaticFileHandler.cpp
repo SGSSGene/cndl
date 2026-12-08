@@ -5,6 +5,7 @@
 
 #include <simplyfile/FileDescriptor.h>
 
+#include <optional>
 #include <string_view>
 
 #include <sys/stat.h>
@@ -26,6 +27,15 @@ private:
 template<typename Func>
 Finally(Func && f) -> Finally<Func>;
 
+// joins base_dir and resource; returns nullopt if resource would escape base_dir
+auto safe_join(std::filesystem::path const& base_dir, std::string const& resource) -> std::optional<std::filesystem::path> {
+    auto rel = std::filesystem::path{resource}.lexically_normal();
+    if (rel.has_root_path() or (not rel.empty() and *rel.begin() == "..")) {
+        return std::nullopt;
+    }
+    return base_dir / rel;
+}
+
 }
 
 StaticFileHandler::StaticFileHandler(std::filesystem::path bd)
@@ -33,7 +43,11 @@ StaticFileHandler::StaticFileHandler(std::filesystem::path bd)
 {}
 
 OptResponse StaticFileHandler::operator()(Request const& request, std::string const& resource) const {
-    auto pat = (base_dir / resource).native();
+    auto path = safe_join(base_dir, resource);
+    if (not path) {
+        throw cndl::Error(404);
+    }
+    auto pat = path->native();
     simplyfile::FileDescriptor f{::open(pat.c_str(), O_RDONLY)};
     if (not f) {
         throw cndl::Error(404);
@@ -96,7 +110,11 @@ OptResponse StaticFileHandler::operator()(Request const& request, std::string co
 }
 
 bool StaticFileHandler::can_serve_resource(std::string const& resource) const {
-    auto pat = (base_dir / resource).native();
+    auto path = safe_join(base_dir, resource);
+    if (not path) {
+        return false;
+    }
+    auto pat = path->native();
     std::FILE* f = std::fopen(pat.c_str(), "r");
     if (not f) {
         return false;
