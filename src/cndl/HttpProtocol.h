@@ -17,7 +17,7 @@ struct HttpProtocol : ProtocolHandler {
     using ProtocolHandler::ProtocolHandler;
     virtual ~HttpProtocol() = default;
 
-    ConsumeResult onDataReceived(ByteView received);
+    ConsumeResult onDataReceived(ByteView received) override;
 
 private:
     std::optional<Request::Header> header;

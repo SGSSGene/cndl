@@ -120,6 +120,7 @@ struct WSRouteBase {
     virtual bool canOpen([[maybe_unused]] Request const& request) = 0;
     virtual void onOpen(Request const& request, Websocket& ws) = 0;
     WSRouteBase(WebsocketHandler* handler) : m_handler{handler} {}
+    virtual ~WSRouteBase() = default;
 
     WebsocketHandler* getHandler() {
         return m_handler;
