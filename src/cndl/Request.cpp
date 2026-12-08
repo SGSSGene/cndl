@@ -185,13 +185,24 @@ Request::Header parse_header(std::string_view request) {
 
     header.fields = parse_fields(request.substr(first_line_end+2));
 
-    auto cl_it = header.fields.find("content-length");
-    if (cl_it != header.fields.end()) {
+    // a transfer coding (e.g. chunked) changes the message framing; it is not supported,
+    // so refuse the request instead of misreading the body as the next request (request smuggling)
+    if (header.fields.contains("transfer-encoding")) {
+        throw Error(501, "transfer-encoding is not supported");
+    }
+
+    auto [cl_begin, cl_end] = header.fields.equal_range("content-length");
+    for (auto cl_it = cl_begin; cl_it != cl_end; ++cl_it) {
         std::string_view sv{cl_it->second};
-        auto res =std::from_chars(sv.begin(), sv.end(), header.content_length);
-        if (res.ec == std::errc::invalid_argument) {
+        std::size_t content_length{};
+        auto res = std::from_chars(sv.data(), sv.data() + sv.size(), content_length);
+        if (sv.empty() or res.ec != std::errc{} or res.ptr != sv.data() + sv.size()) {
             throw Error(400, "invalid content-length");
         }
+        if (cl_it != cl_begin and content_length != header.content_length) {
+            throw Error(400, "conflicting content-length");
+        }
+        header.content_length = content_length;
     }
 
     auto cookies = header.fields.equal_range("cookie");
