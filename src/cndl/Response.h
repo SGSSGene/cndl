@@ -74,7 +74,7 @@ struct AsyncResponse {
 
         template<typename CharT>
         void operator()(std::span<const CharT> data) {
-            flush(data.as_bytes());
+            flush(std::as_bytes(data));
         }
 
     private:
