@@ -196,7 +196,9 @@ Websocket::~Websocket() {
 }
 
 void Websocket::onPeerClose() {
-    handler->onClose(*this);
+    if (not closed.exchange(true)) {
+        handler->onClose(*this);
+    }
     stopAutoPing();
 }
 
@@ -215,6 +217,13 @@ void Websocket::stopAutoPing() {
 }
 
 void Websocket::send(BinMessage message, OpCode opcode, bool fin, AfterSentCB on_after_sent) {
+    if (closed) {
+        return; // the connection is (being) closed, nothing may be sent after the close frame
+    }
+    writeFrame(message, opcode, fin, std::move(on_after_sent));
+}
+
+void Websocket::writeFrame(BinMessage message, OpCode opcode, bool fin, AfterSentCB on_after_sent) {
     ByteBuf serialized{};
     serialized.reserve(message.size() + 2 + 8); // reserve enough space for the header and the optional extra payload_len fields
 
@@ -275,6 +284,9 @@ void Websocket::close(CloseCode code,AnyMessage reason) {
             return BinMessage{reinterpret_cast<std::byte const*>(msg.data()), msg.size()};
     }}, reason);
 
+    if (closed.exchange(true)) {
+        return; // already closed, onClose was already called
+    }
     stopAutoPing();
 
     std::vector<std::byte> payload;
@@ -283,7 +295,7 @@ void Websocket::close(CloseCode code,AnyMessage reason) {
     payload.emplace_back(std::byte((static_cast<uint16_t>(code) >> 0) & 0xff));
     std::copy(begin(bm), end(bm), std::back_inserter(payload));
     handler->onClose(*this);
-    send({payload.data(), payload.size()}, OpCode::close, true, [ch=connection_handler]{
+    writeFrame({payload.data(), payload.size()}, OpCode::close, true, [ch=connection_handler]{
         ch->close(false);
     });
 }

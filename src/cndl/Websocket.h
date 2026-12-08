@@ -7,6 +7,7 @@
 
 #include <simplyfile/Timer.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <mutex>
@@ -69,6 +70,7 @@ struct Websocket : ProtocolHandler {
         return handler;
     }
 
+    // after close() or a peer hang up, sending is a no-op (on_after_sent is not called)
     void send(BinMessage message, OpCode opcode, bool fin=true, AfterSentCB on_after_sent={});
 
     /*
@@ -78,6 +80,9 @@ struct Websocket : ProtocolHandler {
      */
     void setAutoPing(std::chrono::milliseconds ping_interval, std::chrono::milliseconds timeout);
 private:
+    void writeFrame(BinMessage message, OpCode opcode, bool fin, AfterSentCB on_after_sent);
+
+    std::atomic<bool> closed{false}; // set once the socket is closed (by us or the peer), onClose was called
     WebsocketHandler* handler{nullptr};
     std::vector<std::byte> frag_buffer;
     OpCode cur_opcode{};
