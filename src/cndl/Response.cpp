@@ -225,7 +225,7 @@ void Response::setCookie(std::string_view name, std::string_view value, CookieAt
         val += "; Expires=" + mkdatestr(*expires);
     }
     if (auto max_age = std::get_if<std::chrono::seconds>(&attributes.lifetime); max_age) {
-        val += "; Max-Age=" + std::to_string(max_age->count()) + "s";
+        val += "; Max-Age=" + std::to_string(max_age->count());
     }
     if (attributes.secure) {
         val += "; Secure";
