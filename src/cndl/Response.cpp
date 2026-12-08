@@ -4,6 +4,7 @@
 #include "DateStrHelper.h"
 
 #include <algorithm>
+#include <cctype>
 #include <map>
 #include <string_view>
 
@@ -279,15 +280,21 @@ std::vector<std::byte> Response::serialize() const {
     }
     append_str(serialized, "\r\n"sv);
 
+    // 1xx, 204 and 304 responses never carry a body (and must not announce one)
+    bool const may_have_body = status_code >= 200 and status_code != 204 and status_code != 304;
+
     for (auto const& [name, val] : fields) {
+        if (not may_have_body and std::ranges::equal(name, "content-type"sv, [](char l, char r) {
+                return ::tolower(static_cast<unsigned char>(l)) == r;
+            })) {
+            continue; // there is no content to describe (and 304 must not send representation metadata, RFC 9110 15.4.5)
+        }
         append_str(serialized, name);
         append_str(serialized, ": "sv);
         append_str(serialized, val);
         append_str(serialized, "\r\n"sv);
     }
 
-    // 1xx, 204 and 304 responses never carry a body (and must not announce one)
-    bool const may_have_body = status_code >= 200 and status_code != 204 and status_code != 304;
     if (may_have_body and fields.find("Content-Length") == fields.end()) {
         // without a Content-Length a keep-alive client would wait for the body until the connection closes
         append_str(serialized, "Content-Length: "sv);
