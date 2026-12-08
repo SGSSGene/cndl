@@ -2,17 +2,27 @@
 // SPDX-License-Identifier: MIT
 #include "Dispatcher.h"
 
+#include <condition_variable>
+#include <map>
 #include <mutex>
 #include <vector>
 #include <ranges>
 
 namespace cndl {
 
+namespace {
+// the route whose handler is running on this thread (so it may remove itself without waiting for itself)
+thread_local RouteBase* executing_route{nullptr};
+}
+
 struct Dispatcher::Pimpl {
     ErrorBodyGenerator error_body_generator;
     // method -> handler
     std::vector<RouteBase*> routes;
     std::mutex routes_mutex;
+    // number of running handler invocations per route; removeRoute waits until it drops to zero
+    std::map<RouteBase*, int> routes_in_flight;
+    std::condition_variable routes_cv;
 
     std::vector<WSRouteBase*> ws_routes;
     std::mutex ws_mutex;
@@ -23,7 +33,8 @@ struct Dispatcher::Pimpl {
 };
 
 Response Dispatcher::route(Request const& request) noexcept {
-    std::lock_guard lock{pimpl->routes_mutex};
+    // only held while selecting a route, not while its handler runs
+    std::unique_lock lock{pimpl->routes_mutex};
     struct URLMatchInfo {
         std::cmatch match{};
         RouteBase* route{};
@@ -71,8 +82,27 @@ Response Dispatcher::route(Request const& request) noexcept {
         }
         return Response{404, pimpl->error_body_generator};
     }
+
+    // keep the route registered (alive) while its handler runs without holding the lock
+    auto* route = best_route->route;
+    ++pimpl->routes_in_flight[route];
+    lock.unlock();
+    struct InFlightGuard {
+        Pimpl& pimpl;
+        RouteBase* route;
+        RouteBase* previous = std::exchange(executing_route, route);
+        ~InFlightGuard() {
+            executing_route = previous;
+            std::lock_guard lock{pimpl.routes_mutex};
+            if (--pimpl.routes_in_flight[route] == 0) {
+                pimpl.routes_in_flight.erase(route);
+                pimpl.routes_cv.notify_all();
+            }
+        }
+    } in_flight_guard{*pimpl, route};
+
     try {
-        auto resp = (*best_route->route)(request, best_route->match);
+        auto resp = (*route)(request, best_route->match);
         if (resp) {
             return *resp;
         }
@@ -104,9 +134,14 @@ void Dispatcher::addRoute(RouteBase& r) {
 }
 
 void Dispatcher::removeRoute(RouteBase& r) {
-    std::lock_guard lock{pimpl->routes_mutex};
+    std::unique_lock lock{pimpl->routes_mutex};
     auto& routes = pimpl->routes;
     routes.erase(std::find(begin(routes), end(routes), &r));
+    // wait for running handlers of this route to finish, so the caller may destroy it afterwards
+    // (unless the route removes itself from within its own handler)
+    if (executing_route != &r) {
+        pimpl->routes_cv.wait(lock, [&] { return not pimpl->routes_in_flight.contains(&r); });
+    }
 }
 
 void Dispatcher::addRoute(WSRouteBase& r) {
