@@ -108,10 +108,10 @@ public:
 template <typename T>
 inline constexpr bool has_onOpen_function_v = has_onOpen_function<T>::value;
 
-template <typename T, typename Signature = typename detail::__function_guide_helper<decltype(&T::onOpen)>::type>
+template <typename T, typename Signature = typename detail::function_guide_helper<decltype(&T::onOpen)>::type>
 using SignatureChecker_onOpen = SignatureCheckerDetail_onOpen<Signature>;
 
-template <typename T, typename Signature = typename detail::__function_guide_helper<decltype(&T::canOpen)>::type>
+template <typename T, typename Signature = typename detail::function_guide_helper<decltype(&T::canOpen)>::type>
 using SignatureChecker_canOpen = SignatureCheckerDetail_canOpen<Signature>;
 
 }
@@ -184,11 +184,6 @@ public:
       : WSRoute(std::regex{pattern}, handler)
     {}
 };
-
-template <typename _Functor,
-          typename _Signature = typename detail::__function_guide_helper<
-              decltype(&_Functor::operator())>::type>
-WSRoute(std::regex, _Functor)->WSRoute<_Functor>;
 
 template <typename T>
 struct GlobalWSRoute : WSRoute<T> {

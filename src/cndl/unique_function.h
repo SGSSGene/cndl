@@ -46,33 +46,33 @@ public:
 
 namespace detail {
 
-template <typename> struct __function_guide_helper {};
+template <typename> struct function_guide_helper {};
 
-template <typename _Res, typename _Tp, bool _Nx, typename... _Args>
-struct __function_guide_helper<_Res (_Tp::*)(_Args...) noexcept(_Nx)> {
-    using type = _Res(_Args...);
+template <typename Res, typename Tp, bool Nx, typename... Args>
+struct function_guide_helper<Res (Tp::*)(Args...) noexcept(Nx)> {
+    using type = Res(Args...);
 };
 
-template <typename _Res, typename _Tp, bool _Nx, typename... _Args>
-struct __function_guide_helper<_Res (_Tp::*)(_Args...) & noexcept(_Nx)> {
-    using type = _Res(_Args...);
+template <typename Res, typename Tp, bool Nx, typename... Args>
+struct function_guide_helper<Res (Tp::*)(Args...) & noexcept(Nx)> {
+    using type = Res(Args...);
 };
 
-template <typename _Res, typename _Tp, bool _Nx, typename... _Args>
-struct __function_guide_helper<_Res (_Tp::*)(_Args...) const noexcept(_Nx)> {
-    using type = _Res(_Args...);
+template <typename Res, typename Tp, bool Nx, typename... Args>
+struct function_guide_helper<Res (Tp::*)(Args...) const noexcept(Nx)> {
+    using type = Res(Args...);
 };
 
-template <typename _Res, typename _Tp, bool _Nx, typename... _Args>
-struct __function_guide_helper<_Res (_Tp::*)(_Args...) const & noexcept(_Nx)> {
-    using type = _Res(_Args...);
+template <typename Res, typename Tp, bool Nx, typename... Args>
+struct function_guide_helper<Res (Tp::*)(Args...) const & noexcept(Nx)> {
+    using type = Res(Args...);
 };
 
 } // namespace detail
 
-template <typename _Functor,
-          typename _Signature = typename detail::__function_guide_helper<
-              decltype(&_Functor::operator())>::type>
-unique_func(_Functor)->unique_func<_Signature>;
+template <typename Functor,
+          typename Signature = typename detail::function_guide_helper<
+              decltype(&Functor::operator())>::type>
+unique_func(Functor)->unique_func<Signature>;
 
 } // namespace cndl
