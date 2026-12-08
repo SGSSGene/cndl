@@ -5,9 +5,13 @@
 #include "HttpProtocol.h"
 #include "ProtocolHandler.h"
 
+#include <simplyfile/Timer.h>
+
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <sys/epoll.h>
+#include <sys/socket.h>
 
 namespace cndl {
 namespace {
@@ -39,6 +43,39 @@ bool flush_job(ConnectionHandler::TransmitJob &job, ConnectionHandler::ClientSoc
     }
     return true;
 }
+
+// closes http connections that make no progress: idle keep-alive connections and clients that send their
+// request too slowly (slowloris). Shared with the timer's epoll callback, so it outlives the connection if needed
+struct IdleGuard {
+    static constexpr auto tick = std::chrono::seconds{30};
+    static constexpr int max_idle_ticks          = 2;  // closed after 60-90s without any traffic
+    static constexpr int max_ticks_without_reply = 10; // or after 5-5.5min without sending anything back (slow requests)
+
+    std::mutex mutex;
+    int fd{-1}; // the connection's socket; -1 once the connection is closing (its fd number may be reused)
+    simplyfile::Timer timer{tick};
+    std::atomic<bool> received{false}; // since the last tick
+    std::atomic<bool> sent{false};     // since the last tick
+    int idle_ticks{0};
+    int ticks_without_reply{0};
+
+    void onTick() {
+        std::lock_guard lock{mutex};
+        timer.getElapsed(); // clear the timer
+        if (fd < 0) {
+            return;
+        }
+        bool r = received.exchange(false);
+        bool s = sent.exchange(false);
+        idle_ticks          = (r or s) ? 0 : idle_ticks + 1;
+        ticks_without_reply = s ? 0 : ticks_without_reply + 1;
+        if (idle_ticks >= max_idle_ticks or ticks_without_reply >= max_ticks_without_reply) {
+            // do not close the connection from here, it might be in use by another thread: the shutdown makes
+            // epoll report a hang up, and the connection closes itself from its own callback
+            ::shutdown(fd, SHUT_RDWR);
+        }
+    }
+};
 }
 
 struct ConnectionHandler::Pimpl {
@@ -54,14 +91,47 @@ struct ConnectionHandler::Pimpl {
 
     std::atomic<size_t> outBufferSize{0};
 
+    // only while the connection speaks http (websockets are long lived, and may use auto ping instead)
+    std::atomic<std::shared_ptr<IdleGuard>> idle_guard;
+
     Pimpl(ClientSocket i_con, Epoll& i_epoll, Dispatcher& i_dispatcher, ConnectionHandler* i_handler)
       : con{std::move(i_con)}
       , epoll{i_epoll}
       , dispatcher{i_dispatcher}
       , protocol{std::make_unique<HttpProtocol>(i_handler)}
-    {}
+    {
+        auto guard = std::make_shared<IdleGuard>();
+        guard->fd = con;
+        epoll.addFD(guard->timer, [guard](int) { guard->onTick(); }, EPOLLIN|EPOLLET, "cndl::idle");
+        idle_guard = std::move(guard);
+    }
+
+    ~Pimpl() {
+        // normally already done by close(); never shut down a socket number that might get reused
+        if (auto guard = idle_guard.exchange(nullptr)) {
+            std::lock_guard lock{guard->mutex};
+            guard->fd = -1;
+        }
+    }
+
+    void stopIdleGuard() {
+        if (auto guard = idle_guard.exchange(nullptr)) {
+            {
+                std::lock_guard lock{guard->mutex};
+                guard->fd = -1;
+            }
+            epoll.rmFD(guard->timer, false); // a running tick keeps guard alive
+        }
+    }
+
+    void markActivity(std::atomic<bool> IdleGuard::* what) {
+        if (auto guard = idle_guard.load()) {
+            (*guard).*what = true;
+        }
+    }
 
     void write(ByteBuf out_buf, AfterSentCB on_after_sent) {
+        markActivity(&IdleGuard::sent);
         auto job = TransmitJob(std::move(out_buf), 0U, std::move(on_after_sent));
         auto after_sent = AfterSentCB{};
         {
@@ -114,6 +184,7 @@ struct ConnectionHandler::Pimpl {
                 }
                 in_buf.resize(head+r);
                 read_total += r;
+                markActivity(&IdleGuard::received);
                 if (r < read_size) {
                     break;
                 }
@@ -123,6 +194,9 @@ struct ConnectionHandler::Pimpl {
 
             if (prot_change) {
                 protocol = std::move(*prot_change);
+                if (protocol) {
+                    stopIdleGuard(); // upgraded (websocket): no http timeouts anymore
+                }
             }
         }
 
@@ -138,6 +212,9 @@ struct ConnectionHandler::Pimpl {
                 auto remaining = std::get<0>(*job).size() - std::get<1>(*job);
 
                 outBufferSize -= to_send - remaining;
+                if (to_send != remaining) {
+                    markActivity(&IdleGuard::sent);
+                }
 
                 sent_something |= job_sent;
                 if (not job_sent) {
@@ -166,6 +243,7 @@ struct ConnectionHandler::Pimpl {
     }
 
     void close(bool blocking) {
+        stopIdleGuard();
         // removing the connection from epoll may destroy this object (when not called from within the
         // connection's own epoll callback, e.g. from a timer): keep the socket in a local until it is closed
         auto socket = std::move(con);
