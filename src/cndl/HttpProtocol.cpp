@@ -170,11 +170,17 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
 
                 auto con_field = processed_header.fields.find("connection");
                 bool con_upgrade = false;
+                // HTTP/1.0 closes after each request, HTTP/1.1 unless the client asks for it
+                bool con_close = processed_header.version == "HTTP/1.0";
                 if (con_field != processed_header.fields.end()) {
                     auto split = extractFieldVals(con_field->second, ",;");
-                    con_upgrade = std::find_if(begin(split), end(split), [](auto const& v){
-                        return std::holds_alternative<std::string>(v) and ignore_case_cmp(std::get<std::string>(v), "upgrade"sv);
-                    }) != std::end(split);
+                    auto has_token = [&](std::string_view token) {
+                        return std::find_if(begin(split), end(split), [&](auto const& v){
+                            return std::holds_alternative<std::string>(v) and ignore_case_cmp(std::get<std::string>(v), token);
+                        }) != std::end(split);
+                    };
+                    con_upgrade = has_token("upgrade"sv);
+                    con_close   = con_close or has_token("close"sv);
                 }
                 Request request{std::move(processed_header), std::move(message)};
                 // std::cout << request.header.method << " " << request.header.url << std::endl;
@@ -184,9 +190,13 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                 } else {
                     // dispatch request
                     auto response = dispatcher.route(std::move(request));
+                    if (con_close) {
+                        response.fields.erase("Connection");
+                        response.fields.emplace("Connection", "close");
+                    }
                     connection_handler->write(response.serialize());
 
-                    if (processed_header.version=="HTTP/1.0") {
+                    if (con_close) {
                         protocol_change = nullptr; // this means no further data will be passes to this connection_handler
                     }
                 }
