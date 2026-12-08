@@ -100,9 +100,17 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                 ByteView crlfcrlf{reinterpret_cast<std::byte const*>("\r\n\r\n"), 4};
                 auto header_end_idx = received.find(crlfcrlf);
                 if (header_end_idx != ByteView::npos) {
-                    header = parse_header(std::string_view{reinterpret_cast<char const*>(received.begin()), header_end_idx+2});
+                    auto header_str = std::string_view{reinterpret_cast<char const*>(received.begin()), header_end_idx+2};
+                    // consume the header before parsing it, so a malformed header can not be parsed again
                     consumed += header_end_idx+4;
                     received = received.substr(consumed);
+                    try {
+                        header = parse_header(header_str);
+                    } catch (...) {
+                        // the request framing is unknown, close the connection after the error response
+                        protocol_change = nullptr;
+                        throw;
+                    }
                 }
             }
 
