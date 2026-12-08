@@ -286,9 +286,12 @@ std::vector<std::byte> Response::serialize() const {
         append_str(serialized, "\r\n"sv);
     }
 
-    if (message_body and fields.find("Content-Length") == fields.end()) {
+    // 1xx, 204 and 304 responses never carry a body (and must not announce one)
+    bool const may_have_body = status_code >= 200 and status_code != 204 and status_code != 304;
+    if (may_have_body and fields.find("Content-Length") == fields.end()) {
+        // without a Content-Length a keep-alive client would wait for the body until the connection closes
         append_str(serialized, "Content-Length: "sv);
-        append_str(serialized, std::to_string(message_body->size()));
+        append_str(serialized, std::to_string(message_body ? message_body->size() : 0));
         append_str(serialized, "\r\n"sv);
     }
     append_str(serialized, "\r\n"sv);
