@@ -18,17 +18,6 @@ namespace cndl {
 
 namespace {
 
-template<typename Func>
-struct Finally final {
-	Finally(Func && f) : _f(f) {}
-	~Finally() {_f();}
-private:
-	Func _f;
-};
-
-template<typename Func>
-Finally(Func && f) -> Finally<Func>;
-
 // joins base_dir and resource; returns nullopt if resource would escape base_dir
 auto safe_join(std::filesystem::path const& base_dir, std::string const& resource) -> std::optional<std::filesystem::path> {
     auto rel = std::filesystem::path{resource}.lexically_normal();
