@@ -55,6 +55,17 @@ constexpr std::byte operator""_b(unsigned long long v){
 
 Websocket::ConsumeResult Websocket::onDataReceived(ByteView bv) {
     std::size_t consumed = 0;
+    try {
+        return parseFrames(bv, consumed);
+    } catch (...) {
+        // an exception from a handler callback must not escape into the IO loop (the connection would never be
+        // rearmed): the frame that caused it is consumed, end the connection with "internal error"
+        close(CloseCode::unexpected_error, "internal error");
+        return Websocket::ConsumeResult{consumed, ProtocolChange{nullptr}};
+    }
+}
+
+Websocket::ConsumeResult Websocket::parseFrames(ByteView bv, std::size_t& consumed) {
     while (true) {
         if (bv.size() < 6) { // min length of a message
             break;
@@ -197,9 +208,17 @@ Websocket::~Websocket() {
 
 void Websocket::onPeerClose() {
     if (not closed.exchange(true)) {
-        handler->onClose(*this);
+        notifyClose();
     }
     stopAutoPing();
+}
+
+void Websocket::notifyClose() noexcept {
+    try {
+        handler->onClose(*this);
+    } catch (...) {
+        // the connection is closing anyway, there is nothing left to do about it
+    }
 }
 
 void Websocket::stopAutoPing() {
@@ -294,7 +313,7 @@ void Websocket::close(CloseCode code,AnyMessage reason) {
     payload.emplace_back(std::byte((static_cast<uint16_t>(code) >> 8) & 0xff));
     payload.emplace_back(std::byte((static_cast<uint16_t>(code) >> 0) & 0xff));
     std::copy(begin(bm), end(bm), std::back_inserter(payload));
-    handler->onClose(*this);
+    notifyClose();
     writeFrame({payload.data(), payload.size()}, OpCode::close, true, [ch=connection_handler]{
         ch->close(false);
     });

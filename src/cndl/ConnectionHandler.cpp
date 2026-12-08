@@ -189,7 +189,15 @@ struct ConnectionHandler::Pimpl {
                     break;
                 }
             }
-            auto [consumed, prot_change] = protocol->onDataReceived(ProtocolHandler::ByteView{in_buf.data(), in_buf.size()});
+            auto [consumed, prot_change] = [&]() -> ProtocolHandler::ConsumeResult {
+                try {
+                    return protocol->onDataReceived(ProtocolHandler::ByteView{in_buf.data(), in_buf.size()});
+                } catch (...) {
+                    // last resort (the protocols handle their own errors): an exception must not escape into the IO
+                    // loop, where the connection would never be rearmed; drop the connection after flushing
+                    return {in_buf.size(), ProtocolHandler::ProtocolChange{nullptr}};
+                }
+            }();
             in_buf.erase(begin(in_buf), begin(in_buf)+consumed);
 
             if (prot_change) {
