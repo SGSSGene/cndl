@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: CC0-1.0
 cmake_minimum_required (VERSION 3.30)
 
-project(simplyfile
+project(cndl
     LANGUAGES CXX
     DESCRIPTION "cndl -- A flask-like webserver for C++"
     HOMEPAGE_URL https://github.com/nerdmaennchen/cndl
