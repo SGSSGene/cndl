@@ -2,9 +2,9 @@
   "format_version": "1",
   "options": [
     {
-        "name": "CNDL_BUILD_TEST",
-        "description": "build tests for this project",
-        "default": "${PROJECT_IS_TOP_LEVEL}"
+      "name": "CNDL_BUILD_TEST",
+      "description": "build tests for this project",
+      "default": "${PROJECT_IS_TOP_LEVEL}"
     }
   ],
   "translationsets": [
@@ -28,18 +28,17 @@
         "Catch2::Catch2WithMain"
       ]
     }
-
   ],
   "packages": [
     {
       "name": "simplyfile",
-      "version": "1.3.3",
+      "version": "1.4.0",
       "github_repository": "SGSSGene/simplyfile"
     },
     {
       "if": "CNDL_BUILD_TEST",
       "name": "Catch2",
-      "version": "3.11.0",
+      "version": "3.16.1",
       "github_repository": "catchorg/Catch2"
     }
   ]
