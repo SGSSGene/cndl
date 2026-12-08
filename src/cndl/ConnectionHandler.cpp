@@ -202,15 +202,20 @@ ConnectionHandler::ConnectionHandler(ClientSocket cs, Epoll& load_balancer, Disp
 ConnectionHandler::ConnectionHandler(ConnectionHandler&& rhs) noexcept
   : pimpl{std::move(rhs.pimpl)}
 {
-    if (pimpl->protocol) {
+    // rhs may itself be moved-from (empty pimpl)
+    if (pimpl and pimpl->protocol) {
         pimpl->protocol->setConnectionHandler(this);
     }
 }
 
 ConnectionHandler& ConnectionHandler::operator=(ConnectionHandler&& rhs) noexcept {
     std::swap(this->pimpl, rhs.pimpl);
-    if (pimpl->protocol) {
+    // either side may be empty; both protocols must point to their new owner
+    if (pimpl and pimpl->protocol) {
         pimpl->protocol->setConnectionHandler(this);
+    }
+    if (rhs.pimpl and rhs.pimpl->protocol) {
+        rhs.pimpl->protocol->setConnectionHandler(&rhs);
     }
     return *this;
 }
