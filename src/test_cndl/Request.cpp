@@ -1,0 +1,91 @@
+// SPDX-FileCopyrightText: 2026 Simon Gene Gottlieb
+// SPDX-License-Identifier: CC0-1.0
+
+#include <catch2/catch_all.hpp>
+#include <cndl/Error.h>
+#include <cndl/Request.h>
+
+#include <string>
+
+using namespace std::string_literals;
+
+namespace {
+int error_code(auto&& f) {
+    try {
+        f();
+    } catch (cndl::Error const& e) {
+        return e.code();
+    }
+    return 0;
+}
+std::string to_string(std::vector<std::byte> const& v) {
+    return {reinterpret_cast<char const*>(v.data()), v.size()};
+}
+}
+
+TEST_CASE("url_unescape", "[Request]") {
+    CHECK(cndl::url_unescape("abc") == "abc");
+    CHECK(cndl::url_unescape("a%20b") == "a b");
+    CHECK(cndl::url_unescape("%41%42") == "AB");
+    CHECK(error_code([] { cndl::url_unescape("%"); }) == 400);
+    CHECK(error_code([] { cndl::url_unescape("%4"); }) == 400);
+    CHECK(error_code([] { cndl::url_unescape("%4z"); }) == 400);
+}
+
+TEST_CASE("extractFieldVals", "[Request]") {
+    auto v = cndl::extractFieldVals("text/html; charset=utf-8");
+    REQUIRE(v.size() == 2);
+    CHECK(std::get<std::string>(v[0]) == "text/html");
+    CHECK(std::get<cndl::KV_Pair>(v[1]) == cndl::KV_Pair{"charset", "utf-8"});
+
+    SECTION("trailing delimiter") {
+        auto v = cndl::extractFieldVals("a=b;");
+        REQUIRE(v.size() == 1);
+        CHECK(std::get<cndl::KV_Pair>(v[0]) == cndl::KV_Pair{"a", "b"});
+    }
+    SECTION("values are not url-unescaped") {
+        auto v = cndl::extractFieldVals("a=%zz");
+        REQUIRE(v.size() == 1);
+        CHECK(std::get<cndl::KV_Pair>(v[0]).second == "%zz");
+    }
+}
+
+TEST_CASE("parse_header", "[Request]") {
+    auto h = cndl::parse_header("GET /a%20b?x=1&y=a+b HTTP/1.1\r\nHost: localhost\r\nReferer: http://x/%zz\r\nCookie: k=v;\r\nX-Empty:\r\nContent-Length: 5\r\n");
+    CHECK(h.method == "GET");
+    CHECK(h.resource == "/a b");
+    CHECK(h.version == "HTTP/1.1");
+    CHECK(h.content_length == 5);
+    CHECK(h.fields.find("referer")->second == "http://x/%zz");
+    CHECK(h.fields.find("x-empty")->second == "");
+    CHECK(h.cookies.at("k") == "v");
+    CHECK(h.url_args.find("x")->second == "1");
+    CHECK(h.url_args.find("y")->second == "a b");
+
+    SECTION("malformed requests") {
+        CHECK(error_code([] { cndl::parse_header("GET /%zz HTTP/1.1\r\n"); }) == 400);
+        CHECK(error_code([] { cndl::parse_header("GET / HTTP/1.1\r\nContent-Length: abc\r\n"); }) == 400);
+        CHECK(error_code([] { cndl::parse_header("GET / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n"); }) == 400);
+        CHECK(error_code([] { cndl::parse_header("GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n"); }) == 501);
+    }
+}
+
+TEST_CASE("readMultipartBody", "[Request]") {
+    auto body = "preamble\r\n"
+                "--XY\r\n"
+                "Content-Disposition: form-data; name=\"a\"\r\n\r\n"
+                "contains --XY in the middle\r\n"
+                "--XY\r\n"
+                "Content-Disposition: form-data; name=\"b\"\r\n\r\n"
+                "second\r\n"
+                "--XY--\r\n"s;
+    auto args = cndl::readMultipartBody(body, "XY");
+    REQUIRE(args.count("a") == 1);
+    REQUIRE(args.count("b") == 1);
+    CHECK(to_string(args.find("a")->second.content) == "contains --XY in the middle");
+    CHECK(to_string(args.find("b")->second.content) == "second");
+
+    SECTION("missing closing boundary") {
+        CHECK_THROWS(cndl::readMultipartBody("--XY\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx", "XY"));
+    }
+}

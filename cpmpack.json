@@ -27,6 +27,14 @@
         "cndl::cndl",
         "Catch2::Catch2WithMain"
       ]
+    },
+    {
+      "if": "CNDL_BUILD_TEST",
+      "name": "example_cndl",
+      "type": "executable",
+      "dependencies": [
+        "cndl::cndl"
+      ]
     }
   ],
   "packages": [
