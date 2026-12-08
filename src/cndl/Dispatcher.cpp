@@ -109,9 +109,9 @@ Response Dispatcher::route(Request const& request) noexcept {
     } catch (Error const& err) {
         return Response(err, pimpl->error_body_generator);
     } catch (std::exception const&) {
-        return Error{500, "internal server error"}; // do not leak internal error messages to the client
+        return Response(Error{500, "internal server error"}, pimpl->error_body_generator); // do not leak internal error messages to the client
     } catch (...) {
-        return Error{500, "uncaught error"};
+        return Response(Error{500, "uncaught error"}, pimpl->error_body_generator);
     }
     return Response{404, pimpl->error_body_generator};
 }
