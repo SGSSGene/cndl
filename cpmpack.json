@@ -5,7 +5,7 @@
         "name": "CNDL_BUILD_TEST",
         "description": "build tests for this project",
         "default": "${PROJECT_IS_TOP_LEVEL}"
-    },
+    }
   ],
   "translationsets": [
     {
@@ -25,7 +25,7 @@
       "test": true,
       "dependencies": [
         "cndl::cndl",
-        "Catch2::Catch2WithMain",
+        "Catch2::Catch2WithMain"
       ]
     }
 
