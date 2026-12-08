@@ -81,8 +81,8 @@ ProtocolHandler::ProtocolChange connection_upgrade(Request const& request, Conne
 
     auto& route = handler.getDispatcher().routeWS(request);
     handler.write(response.serialize());
+    ws->setHandler(route.getHandler()); // before onOpen, which may already send or close
     route.onOpen(request, *ws);
-    ws->setHandler(route.getHandler());
 
     
     return ProtocolHandler::ProtocolChange{std::move(ws)};
