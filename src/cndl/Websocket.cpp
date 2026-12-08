@@ -37,6 +37,12 @@ Websocket::ConsumeResult Websocket::onDataReceived(ByteView bv) {
         auto opcode = static_cast<OpCode>(bv[0] & 0x0f_b);
         std::uint64_t payload_len = std::to_integer<int>(bv[1] & 0x7f_b);
 
+        // the frame header is 2 bytes + extended payload length (0, 2 or 8 bytes) + 4 bytes mask
+        std::size_t header_len = 2 + (payload_len == 126 ? 2 : payload_len == 127 ? 8 : 0) + 4;
+        if (bv.size() < header_len) {
+            break; // header incomplete
+        }
+
         bv = bv.substr(2);
         int cur_consumed = 2;
         if (payload_len == 126) {
