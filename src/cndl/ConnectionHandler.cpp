@@ -11,7 +11,8 @@
 
 namespace cndl {
 namespace {
-bool flush_job(ConnectionHandler::TransmitJob &job, ConnectionHandler::ClientSocket const& con) {
+// with 'deferred_cb', the after-sent callback is moved there instead of being called
+bool flush_job(ConnectionHandler::TransmitJob &job, ConnectionHandler::ClientSocket const& con, ConnectionHandler::AfterSentCB* deferred_cb = nullptr) {
     auto& [out_buf, bytes_sent, cb] = job;
     while (bytes_sent < out_buf.size()) {
         auto w = ::send(con, out_buf.data()+bytes_sent, out_buf.size()-bytes_sent, MSG_NOSIGNAL);
@@ -31,7 +32,9 @@ bool flush_job(ConnectionHandler::TransmitJob &job, ConnectionHandler::ClientSoc
         }
         bytes_sent += w;
     }
-    if (cb) {
+    if (deferred_cb) {
+        *deferred_cb = std::move(cb);
+    } else if (cb) {
         cb();
     }
     return true;
@@ -60,16 +63,25 @@ struct ConnectionHandler::Pimpl {
 
     void write(ByteBuf out_buf, AfterSentCB on_after_sent) {
         auto job = TransmitJob(std::move(out_buf), 0U, std::move(on_after_sent));
-        std::lock_guard lock{transmit_job_mutex};
-        if (not transmit_jobs.empty() || not flush_job(job, con)) {
-            // update buffer size
-            auto const& [out_buf, bytes_sent, cb] = job;
-            outBufferSize += out_buf.size() - bytes_sent;
+        auto after_sent = AfterSentCB{};
+        {
+            std::lock_guard lock{transmit_job_mutex};
+            if (not transmit_jobs.empty() || not flush_job(job, con, &after_sent)) {
+                // update buffer size
+                auto const& [out_buf, bytes_sent, cb] = job;
+                outBufferSize += out_buf.size() - bytes_sent;
 
-            // queue job
-            transmit_jobs.emplace_back(std::move(job));
-            // send when the socket is ready
-            epoll.modFD(con, EPOLLIN|EPOLLOUT|EPOLLHUP|EPOLLRDHUP|EPOLLONESHOT);
+                // queue job
+                transmit_jobs.emplace_back(std::move(job));
+                // send when the socket is ready
+                epoll.modFD(con, EPOLLIN|EPOLLOUT|EPOLLHUP|EPOLLRDHUP|EPOLLONESHOT);
+                return;
+            }
+        }
+        // sent right away: call the callback without the lock and as the very last thing, it may close the
+        // connection and thereby destroy this object (e.g. Websocket::close called from the auto ping timer)
+        if (after_sent) {
+            after_sent();
         }
     }
 
@@ -154,8 +166,11 @@ struct ConnectionHandler::Pimpl {
     }
 
     void close(bool blocking) {
-        epoll.rmFD(con, blocking);
-        con.close();
+        // removing the connection from epoll may destroy this object (when not called from within the
+        // connection's own epoll callback, e.g. from a timer): keep the socket in a local until it is closed
+        auto socket = std::move(con);
+        epoll.rmFD(socket, blocking);
+        socket.close();
     }
 
     size_t getOutBufferSize() const {
