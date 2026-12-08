@@ -221,25 +221,30 @@ Request::Header::BodyArgMap readMultipartBody(std::string_view body, std::string
     using namespace std::string_view_literals;
     Request::Header::BodyArgMap body_args;
 
-    std::size_t start{body.find(boundary)};
-    while (start != std::string_view::npos) {
-        start += boundary.size();
+    // a delimiter is CRLF "--" boundary (RFC 2046), the first one may start at the very beginning of the body
+    std::string const delimiter = "\r\n--" + std::string{boundary};
+    std::size_t start{};
+    if (body.starts_with(std::string_view{delimiter}.substr(2))) {
+        start = delimiter.size() - 2;
+    } else if (auto first = body.find(delimiter); first != std::string_view::npos) {
+        start = first + delimiter.size(); // skip the preamble
+    } else {
+        throw Error(400, "missing boundary in multipart body");
+    }
+    while (true) {
         if (body.substr(start, 2) == "--"sv) {
-            break;
+            break; // close delimiter, the rest is the epilogue
         }
+        start = std::min(body.find_first_not_of(" \t", start), body.size()); // transport padding
         if (body.substr(start, 2) != "\r\n"sv) {
             throw Error(400, "missing CRLF after boundary");
         }
         start += 2;
-        auto body_end = body.find(boundary, start);
-        if (body_end == std::string_view::npos || body_end < start+4) {
-            break;
+        auto body_end = body.find(delimiter, start);
+        if (body_end == std::string_view::npos) {
+            throw Error(400, "missing closing boundary in multipart body");
         }
-        auto term = body.substr(body_end-4, 4);
-        if (term != "\r\n--"sv) {
-            throw Error(400, "invalid termination of multipart body");
-        }
-        auto content = body.substr(start, body_end-start-4);
+        auto content = body.substr(start, body_end-start);
 
         auto header_end = content.find("\r\n\r\n");
         if (header_end == std::string_view::npos) {
@@ -274,7 +279,7 @@ Request::Header::BodyArgMap readMultipartBody(std::string_view body, std::string
         auto body_content = content.substr(header_end+4);
         std::transform(begin(body_content), end(body_content), std::back_inserter(ba.content), [](char c) { return std::byte(c); });
         body_args.emplace(std::get<KV_Pair>(*name_it).second, std::move(ba));
-        start = body.find(boundary, start);
+        start = body_end + delimiter.size();
     }
     return body_args;
 }
