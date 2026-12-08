@@ -45,8 +45,9 @@ struct : cndl::WebsocketHandler {
 } echo_handler{};
 
 int main() {
-    auto epoll  = simplyfile::Epoll{};
-    auto server = cndl::Server{epoll};
+    // GlobalRoutes (like a_route above) are registered on the global server, so serve that one
+    auto& server = cndl::Server::getGlobalServer();
+    auto& epoll  = server.getEpoll();
     for (auto host : simplyfile::getHosts("localhost", "8080")) {
         server.listen(host); // listen on localhost (ipv4 and ipv6 if available)
     }
