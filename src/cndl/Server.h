@@ -7,8 +7,6 @@
 #include <simplyfile/Epoll.h>
 #include <simplyfile/socket/Host.h>
 
-#include <mutex>
-
 #include <sys/socket.h>
 
 namespace cndl {

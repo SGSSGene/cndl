@@ -6,8 +6,11 @@
 #include <simplyfile/FileDescriptor.h>
 
 #include <charconv>
+#include <filesystem>
 #include <limits>
 #include <optional>
+#include <regex>
+#include <string>
 #include <string_view>
 
 #include <sys/stat.h>
