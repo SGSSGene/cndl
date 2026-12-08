@@ -57,10 +57,13 @@ std::vector<FieldVal> extractFieldVals(std::string_view str, std::string_view de
 
     std::vector<FieldVal> fields;
 
-    auto start {0U};
+    auto start {0uz};
     auto spaces = " \t";
     while (true) {
         start = str.find_first_not_of(spaces, start);
+        if (start == std::string_view::npos) {
+            break; // only whitespace (or nothing) left after the last delimiter
+        }
         auto end = str.find_first_of(delimiters, start);
         auto chunk = str.substr(start, end-start);
         if (chunk.empty()) {
