@@ -22,6 +22,9 @@ namespace {
 
 constexpr auto magic_ws_guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"sv;
 
+constexpr std::size_t max_header_size = 64 * 1024;        // request line + header fields
+constexpr std::size_t max_body_size   = 16 * 1024 * 1024; // content-length of a single request
+
 bool starts_with(std::string_view l, std::string_view prefix) {
     return l.size() >= prefix.size() and l.substr(0, prefix.size()) == prefix;
 };
@@ -99,6 +102,10 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                 // test if there is a header in the buffer
                 ByteView crlfcrlf{reinterpret_cast<std::byte const*>("\r\n\r\n"), 4};
                 auto header_end_idx = received.find(crlfcrlf);
+                if ((header_end_idx == ByteView::npos ? received.size() : header_end_idx) > max_header_size) {
+                    protocol_change = nullptr;
+                    throw Error(431, "request header too large");
+                }
                 if (header_end_idx != ByteView::npos) {
                     auto header_str = std::string_view{reinterpret_cast<char const*>(received.begin()), header_end_idx+2};
                     // consume the header before parsing it, so a malformed header can not be parsed again
@@ -110,6 +117,11 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                         // the request framing is unknown, close the connection after the error response
                         protocol_change = nullptr;
                         throw;
+                    }
+                    if (header->content_length > max_body_size) {
+                        header.reset();
+                        protocol_change = nullptr;
+                        throw Error(413, "request body too large");
                     }
                 }
             }

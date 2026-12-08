@@ -10,6 +10,10 @@
 
 namespace cndl {
 
+namespace {
+constexpr std::uint64_t max_message_size = 16 * 1024 * 1024; // max size of a (reassembled) message
+}
+
 constexpr std::byte operator"" _b(unsigned long long v){
     return std::byte(v);
 }
@@ -46,6 +50,11 @@ Websocket::ConsumeResult Websocket::onDataReceived(ByteView bv) {
             }
             bv = bv.substr(8);
             cur_consumed += 8;
+        }
+
+        if (payload_len > max_message_size or frag_buffer.size() + payload_len > max_message_size) {
+            close(CloseCode::message_too_big, "message too big");
+            return Websocket::ConsumeResult{consumed, ProtocolChange{nullptr}};
         }
 
         auto mask_key = bv.substr(0, 4);

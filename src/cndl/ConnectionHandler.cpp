@@ -73,7 +73,9 @@ struct ConnectionHandler::Pimpl {
         int mod_flags = EPOLLIN|EPOLLHUP|EPOLLRDHUP|EPOLLONESHOT;
 
         if ((flags & EPOLLIN) and protocol) {
-            while (true) {
+            // limit how much is read per event; the remainder is picked up when epoll fires again
+            constexpr std::size_t max_read_per_event = 64 * 1024;
+            for (std::size_t read_total = 0; read_total < max_read_per_event;) {
                 constexpr int read_size = 4096;
                 auto head = in_buf.size();
                 in_buf.resize(head+read_size);
@@ -83,6 +85,7 @@ struct ConnectionHandler::Pimpl {
                     break;
                 }
                 in_buf.resize(head+r);
+                read_total += r;
                 if (r < read_size) {
                     break;
                 }
