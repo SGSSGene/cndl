@@ -254,6 +254,19 @@ std::vector<std::byte> Response::serialize() const {
     append_str(serialized, std::to_string(status_code));
     append_str(serialized, " "sv);
 
+    // refuse to serialize values that would end the line early (response splitting / header injection)
+    auto check_line = [](std::string_view str) {
+        if (str.find_first_of("\r\n\0"sv) != std::string_view::npos) {
+            throw Error(500, "invalid character in response header");
+        }
+    };
+    check_line(version);
+    check_line(reason_phrase);
+    for (auto const& [name, val] : fields) {
+        check_line(name);
+        check_line(val);
+    }
+
     if (reason_phrase.empty()) {
         append_str(serialized, code2reason.at(status_code));
     } else {
