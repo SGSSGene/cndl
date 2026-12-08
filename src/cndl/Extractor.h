@@ -35,7 +35,7 @@ struct Extractor<int> {
     template<typename IterPairT>
     static bool extract(IterPairT in, int& out) noexcept {
         auto res = std::from_chars(in.first, in.second, out);
-        if (res.ptr != in.second or res.ec == std::errc::invalid_argument) {
+        if (res.ptr != in.second or res.ec != std::errc{}) {
             return false;
         }
         return true;
