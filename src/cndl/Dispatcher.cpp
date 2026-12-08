@@ -136,7 +136,7 @@ void Dispatcher::addRoute(RouteBase& r) {
 void Dispatcher::removeRoute(RouteBase& r) {
     std::unique_lock lock{pimpl->routes_mutex};
     auto& routes = pimpl->routes;
-    routes.erase(std::find(begin(routes), end(routes), &r));
+    std::erase(routes, &r); // no-op if r was never added
     // wait for running handlers of this route to finish, so the caller may destroy it afterwards
     // (unless the route removes itself from within its own handler)
     if (executing_route != &r) {
@@ -153,7 +153,7 @@ void Dispatcher::addRoute(WSRouteBase& r) {
 void Dispatcher::removeRoute(WSRouteBase& r) {
     std::lock_guard lock{pimpl->ws_mutex};
     auto& routes = pimpl->ws_routes;
-    routes.erase(std::find(begin(routes), end(routes), &r));
+    std::erase(routes, &r); // no-op if r was never added
 }
 
 Dispatcher::ErrorBodyGenerator const& Dispatcher::getErrorBodyGenerator() const {
