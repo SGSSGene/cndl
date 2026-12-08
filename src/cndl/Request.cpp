@@ -116,7 +116,7 @@ Request::Header::FieldMap parse_fields(std::string_view fields) {
         }
         std::string field_value{line.substr(field_val_beg, field_val_end-field_val_beg+1)};
 
-        fields_map.emplace(url_unescape(field_name), url_unescape(std::move(field_value)));
+        fields_map.emplace(std::move(field_name), std::move(field_value));
         pos = eol+2;
     }
     return fields_map;
