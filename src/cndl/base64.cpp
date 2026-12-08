@@ -14,7 +14,7 @@ constexpr std::string_view base64_chars =
              "abcdefghijklmnopqrstuvwxyz"
              "0123456789+/"sv;
 
-constexpr std::byte operator"" _b(unsigned long long v){
+constexpr std::byte operator""_b(unsigned long long v){
     return std::byte(v);
 }
 

@@ -48,7 +48,7 @@ bool is_valid_utf8(std::basic_string_view<std::byte> s) {
 }
 }
 
-constexpr std::byte operator"" _b(unsigned long long v){
+constexpr std::byte operator""_b(unsigned long long v){
     return std::byte(v);
 }
 
