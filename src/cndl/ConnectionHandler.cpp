@@ -201,6 +201,10 @@ struct ConnectionHandler::Pimpl {
         auto after_sent = AfterSentCB{};
         {
             std::lock_guard lock{transmit_job_mutex};
+            if (not con.valid()) {
+                // already closed (e.g. the peer hung up while another thread was sending): drop the data
+                return;
+            }
             if (not transmit_jobs.empty() || not flush_job(job, con, &after_sent)) {
                 // update buffer size
                 auto const& [out_buf, bytes_sent, cb] = job;
