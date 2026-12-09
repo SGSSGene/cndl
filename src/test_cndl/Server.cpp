@@ -68,6 +68,12 @@ struct TestServer {
         }
         return cndl::Response{std::string_view{word}};
     }, {.methods={"GET", "POST"}}};
+    // GET /big answers 16 KiB, and counts how often it was called
+    std::atomic<int> big_requests{0};
+    cndl::Route<cndl::OptResponse(cndl::Request const&)> big_route{std::regex{"/big"}, [this](cndl::Request const&) -> cndl::OptResponse {
+        ++big_requests;
+        return cndl::Response{std::string(16 * 1024, 'b')};
+    }};
     cndl::WSRoute<EchoHandler> ws_route{std::regex{"/ws"}, echo};
     cndl::WSRoute<AutoPingHandler> auto_ping_route{std::regex{"/autoping"}, auto_ping};
     int port{free_port()};
@@ -79,6 +85,7 @@ struct TestServer {
         for (auto const& host : simplyfile::getHosts("127.0.0.1", std::to_string(port))) {
             server.listen(host);
         }
+        server.getDispatcher().addRoute(big_route);
         server.getDispatcher().addRoute(route);
         server.getDispatcher().addRoute(ws_route);
         server.getDispatcher().addRoute(auto_ping_route);
@@ -95,6 +102,7 @@ struct TestServer {
         for (auto& loop : loops) {
             loop.join();
         }
+        server.getDispatcher().removeRoute(big_route);
         server.getDispatcher().removeRoute(route);
         server.getDispatcher().removeRoute(ws_route);
         server.getDispatcher().removeRoute(auto_ping_route);
@@ -672,4 +680,31 @@ TEST_CASE("several IO threads", "[Server][Websocket]") {
         t.join();
     }
     CHECK(echoed == num_clients * num_messages);
+}
+
+TEST_CASE("back-pressure covers pipelined requests that are already received", "[Server]") {
+    TestServer server{{.max_queued_output = 64 * 1024}};
+    Client c{server.port, 4 * 1024};
+    // all requests fit into a single read, the client does not read the responses
+    constexpr int num_requests = 1000;
+    std::string requests;
+    for (int i{0}; i < num_requests; ++i) {
+        requests += get("/big");
+    }
+    c.send(requests);
+    std::this_thread::sleep_for(std::chrono::milliseconds{300});
+    // only as many responses are produced as fit into the queue (and the socket buffers), not all 1000 (16 MiB)
+    CHECK(server.big_requests < 200);
+
+    // the held back requests are answered as the client reads, even after it shut down its sending side
+    ::shutdown(c.fd, SHUT_WR);
+    int responses{0};
+    while (auto r = c.read_response()) {
+        CHECK(r->status == 200);
+        CHECK(r->body.size() == 16 * 1024);
+        ++responses;
+    }
+    CHECK(responses == num_requests);
+    CHECK(server.big_requests == num_requests);
+    CHECK(c.at_eof());
 }

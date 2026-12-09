@@ -120,6 +120,11 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
 
     // std::cout << std::string_view(reinterpret_cast<char const*>(received.data()), received.size()) << std::endl;
     while (not protocol_change) {
+        // back-pressure: answer no more of the requests already received while too much output is queued (e.g. many
+        // pipelined requests from a client that does not read); the connection passes the rest again once it drained
+        if (connection_handler->getOutBufferSize() >= limits.max_queued_output) {
+            break;
+        }
         bool head_request = false; // the response to a HEAD request has no body
         try {
             if (not header) {

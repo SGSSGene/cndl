@@ -111,6 +111,10 @@ struct ConnectionHandler::Pimpl {
     // data to anymore. Then EPOLLIN is not armed, it would report the EOF over and over while output is flushed
     std::atomic<bool> input_done{false};
 
+    // only used by handleEvent (which never runs concurrently, see operator())
+    bool input_stalled{false}; // in_buf holds input the protocol did not process because of back-pressure
+    bool peer_eof{false};      // the peer shut down its sending side
+
     int armFlags(bool want_out) const {
         // no EPOLLRDHUP: a peer that only shut down its sending side still gets its responses, see the EOF handling
         int flags = EPOLLHUP|EPOLLONESHOT;
@@ -253,6 +257,40 @@ struct ConnectionHandler::Pimpl {
         }
     }
 
+    // passes in_buf to the protocol
+    void processInput(bool eof) {
+        peer_eof = peer_eof or eof;
+        auto [consumed, prot_change] = [&]() -> ProtocolHandler::ConsumeResult {
+            try {
+                return protocol->onDataReceived(ProtocolHandler::ByteView{in_buf.data(), in_buf.size()});
+            } catch (...) {
+                // last resort (the protocols handle their own errors): an exception must not escape into the IO
+                // loop, where the connection would never be rearmed; drop the connection after flushing
+                return {in_buf.size(), ProtocolHandler::ProtocolChange{nullptr}};
+            }
+        }();
+        in_buf.erase(begin(in_buf), begin(in_buf)+consumed);
+
+        if (prot_change) {
+            protocol = std::move(*prot_change);
+            if (protocol) {
+                stopHttpIdleGuard(); // upgraded (websocket): no http timeouts anymore
+            }
+        }
+        // the protocol stops processing while too much output is queued; handleEvent passes the rest again once the
+        // output drained
+        input_stalled = protocol and not in_buf.empty() and outBufferSize >= limits.max_queued_output;
+        if (peer_eof and protocol and not input_stalled) {
+            // the peer shut down its sending side (e.g. shutdown(SHUT_WR) after its request): everything it sent
+            // was handled above, the connection closes once the responses are flushed
+            protocol->onPeerClose();
+            protocol = nullptr;
+        }
+        if (peer_eof or not protocol) {
+            input_done = true;
+        }
+    }
+
     void handleEvent(int flags) {
         if (flags & (EPOLLERR|EPOLLHUP)) {
             // broken or fully closed: nothing can be sent anymore
@@ -289,32 +327,7 @@ struct ConnectionHandler::Pimpl {
                     break;
                 }
             }
-            auto [consumed, prot_change] = [&]() -> ProtocolHandler::ConsumeResult {
-                try {
-                    return protocol->onDataReceived(ProtocolHandler::ByteView{in_buf.data(), in_buf.size()});
-                } catch (...) {
-                    // last resort (the protocols handle their own errors): an exception must not escape into the IO
-                    // loop, where the connection would never be rearmed; drop the connection after flushing
-                    return {in_buf.size(), ProtocolHandler::ProtocolChange{nullptr}};
-                }
-            }();
-            in_buf.erase(begin(in_buf), begin(in_buf)+consumed);
-
-            if (prot_change) {
-                protocol = std::move(*prot_change);
-                if (protocol) {
-                    stopHttpIdleGuard(); // upgraded (websocket): no http timeouts anymore
-                }
-            }
-            if (eof and protocol) {
-                // the peer shut down its sending side (e.g. shutdown(SHUT_WR) after its request): everything it sent
-                // was handled above, the connection closes once the responses are flushed
-                protocol->onPeerClose();
-                protocol = nullptr;
-            }
-            if (not protocol) {
-                input_done = true;
-            }
+            processInput(eof);
         }
 
         if (flags & EPOLLOUT) {
@@ -350,6 +363,11 @@ struct ConnectionHandler::Pimpl {
             for (auto& cb : after_sent) {
                 cb();
             }
+        }
+
+        if (input_stalled and protocol and outBufferSize < limits.max_queued_output) {
+            // the output drained: process the input that was held back, without waiting for new input
+            processInput(false);
         }
 
         {
