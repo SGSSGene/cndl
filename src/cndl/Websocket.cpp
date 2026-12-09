@@ -69,7 +69,7 @@ Websocket::ConsumeResult Websocket::onDataReceived(ByteView bv) {
 
 Websocket::ConsumeResult Websocket::parseFrames(ByteView bv, std::size_t& consumed) {
     while (true) {
-        if (bv.size() < 6) { // min length of a message
+        if (bv.size() < 2) { // the first two bytes are enough to validate the frame header, the rest is checked below
             break;
         }
 

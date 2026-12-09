@@ -1,0 +1,484 @@
+// SPDX-FileCopyrightText: 2026 Simon Gene Gottlieb
+// SPDX-License-Identifier: CC0-1.0
+
+// Integration tests: a real Server on a loopback port, its IO loop on a background thread, and a plain socket client.
+// They cover what can only be seen on the wire: connection handling (keep-alive, pipelining, limits, half-close,
+// upgrade) and the websocket framing.
+
+#include <catch2/catch_all.hpp>
+#include <cndl/Route.h>
+#include <cndl/Server.h>
+#include <cndl/WSRoute.h>
+#include <simplyfile/socket/Host.h>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+#include <thread>
+
+using namespace std::string_literals;
+
+namespace {
+
+int free_port() {
+    int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family      = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ::bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+    socklen_t len = sizeof(addr);
+    ::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len);
+    ::close(fd);
+    return ntohs(addr.sin_port);
+}
+
+struct EchoHandler : cndl::WebsocketHandler {
+    std::atomic<int> closes{0};
+    void onOpen(cndl::Request const&, cndl::Websocket&) {}
+    void onMessage(cndl::Websocket& ws, AnyMessage message) override { ws.send(message); }
+    void onClose(cndl::Websocket&) override { ++closes; }
+};
+
+struct TestServer {
+    EchoHandler echo; // outlives the epoll, which destroys the remaining connections
+    simplyfile::Epoll epoll;
+    cndl::Server server{epoll};
+    // GET /<word> answers "<word>", POST /<word> answers "<word>:<body>"
+    cndl::Route<cndl::OptResponse(cndl::Request const&, std::string)> route{std::regex{"/(\\w*)"}, [](cndl::Request const& request, std::string word) -> cndl::OptResponse {
+        if (request.header.method == "POST") {
+            word += ":" + std::string{reinterpret_cast<char const*>(request.message_body.data()), request.message_body.size()};
+        }
+        return cndl::Response{std::string_view{word}};
+    }, {.methods={"GET", "POST"}}};
+    cndl::WSRoute<EchoHandler> ws_route{std::regex{"/ws"}, echo};
+    int port{free_port()};
+    std::atomic<bool> stop{false};
+    std::thread loop;
+
+    TestServer() {
+        for (auto const& host : simplyfile::getHosts("127.0.0.1", std::to_string(port))) {
+            server.listen(host);
+        }
+        server.getDispatcher().addRoute(route);
+        server.getDispatcher().addRoute(ws_route);
+        loop = std::thread{[this] {
+            while (not stop) {
+                epoll.work(4, 20);
+            }
+        }};
+    }
+    ~TestServer() {
+        stop = true;
+        loop.join();
+        server.getDispatcher().removeRoute(route);
+        server.getDispatcher().removeRoute(ws_route);
+    }
+};
+
+struct HttpResponse {
+    int status{};
+    std::map<std::string, std::string> headers; // lower case names
+    std::string body;
+};
+
+struct Client {
+    int fd{-1};
+    std::string buffer; // received, not yet consumed
+
+    explicit Client(int port) {
+        fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        timeval tv{5, 0}; // never hang a test
+        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        sockaddr_in addr{};
+        addr.sin_family      = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port        = htons(port);
+        REQUIRE(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+    }
+    ~Client() { ::close(fd); }
+
+    void send(std::string_view data) {
+        while (not data.empty()) {
+            auto w = ::send(fd, data.data(), data.size(), MSG_NOSIGNAL);
+            REQUIRE(w > 0);
+            data.remove_prefix(w);
+        }
+    }
+
+    // reads more data into the buffer: >0 data, 0 EOF, <0 error or timeout
+    ssize_t fill() {
+        char buf[65536];
+        auto r = ::recv(fd, buf, sizeof(buf), 0);
+        if (r > 0) {
+            buffer.append(buf, r);
+        }
+        return r;
+    }
+
+    std::optional<std::string> read_n(std::size_t n) {
+        while (buffer.size() < n) {
+            if (fill() <= 0) {
+                return std::nullopt;
+            }
+        }
+        auto out = buffer.substr(0, n);
+        buffer.erase(0, n);
+        return out;
+    }
+
+    // true if the server closed the connection (and sent nothing more)
+    bool at_eof() {
+        return buffer.empty() and fill() == 0;
+    }
+
+    std::optional<HttpResponse> read_response(bool head_request = false) {
+        std::size_t end;
+        while ((end = buffer.find("\r\n\r\n")) == std::string::npos) {
+            if (fill() <= 0) {
+                return std::nullopt;
+            }
+        }
+        auto head = buffer.substr(0, end + 2);
+        buffer.erase(0, end + 4);
+
+        HttpResponse response;
+        auto line_end = head.find("\r\n");
+        response.status = std::stoi(head.substr(9, 3)); // "HTTP/1.1 200 ..."
+        for (auto pos = line_end + 2; pos < head.size();) {
+            auto eol   = head.find("\r\n", pos);
+            auto line  = head.substr(pos, eol - pos);
+            auto colon = line.find(':');
+            auto name  = line.substr(0, colon);
+            for (auto& c : name) {
+                c = static_cast<char>(::tolower(static_cast<unsigned char>(c)));
+            }
+            response.headers[name] = line.substr(line.find_first_not_of(' ', colon + 1));
+            pos = eol + 2;
+        }
+        bool has_body = not head_request and response.status >= 200 and response.status != 204 and response.status != 304;
+        if (has_body and response.headers.contains("content-length")) {
+            auto body = read_n(std::stoul(response.headers["content-length"]));
+            if (not body) {
+                return std::nullopt;
+            }
+            response.body = *body;
+        }
+        return response;
+    }
+};
+
+std::string get(std::string_view path, std::string_view extra_headers = "") {
+    return "GET "s + std::string{path} + " HTTP/1.1\r\nHost: test\r\n" + std::string{extra_headers} + "\r\n";
+}
+
+// --- websocket helpers
+
+constexpr auto ws_key    = "dGhlIHNhbXBsZSBub25jZQ=="; // the example from RFC 6455, 1.3
+constexpr auto ws_accept = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
+
+std::string upgrade_request(std::string_view key = ws_key) {
+    return "GET /ws HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+           "Sec-WebSocket-Key: "s + std::string{key} + "\r\nSec-WebSocket-Version: 13\r\n\r\n";
+}
+
+// a client frame (masked unless mask=false)
+std::string frame(std::uint8_t opcode, std::string_view payload, bool fin = true, bool mask = true, std::uint8_t rsv = 0) {
+    std::string f;
+    f += static_cast<char>((fin ? 0x80 : 0) | rsv | opcode);
+    auto mask_bit = static_cast<std::uint8_t>(mask ? 0x80 : 0);
+    if (payload.size() <= 125) {
+        f += static_cast<char>(mask_bit | payload.size());
+    } else if (payload.size() <= 0xffff) {
+        f += static_cast<char>(mask_bit | 126);
+        f += static_cast<char>(payload.size() >> 8);
+        f += static_cast<char>(payload.size());
+    } else {
+        f += static_cast<char>(mask_bit | 127);
+        for (int i{7}; i >= 0; --i) {
+            f += static_cast<char>(static_cast<std::uint64_t>(payload.size()) >> (i * 8));
+        }
+    }
+    char const key[4] = {0x12, 0x34, 0x56, 0x78};
+    if (mask) {
+        f.append(key, 4);
+    }
+    for (std::size_t i{0}; i < payload.size(); ++i) {
+        f += mask ? static_cast<char>(payload[i] ^ key[i % 4]) : payload[i];
+    }
+    return f;
+}
+
+std::string close_payload(std::uint16_t code, std::string_view reason = "") {
+    return std::string{static_cast<char>(code >> 8), static_cast<char>(code & 0xff)} + std::string{reason};
+}
+
+struct Frame {
+    bool fin{};
+    std::uint8_t opcode{};
+    std::string payload;
+
+    std::uint16_t close_code() const {
+        return payload.size() < 2 ? 0 : static_cast<std::uint16_t>(static_cast<unsigned char>(payload[0]) << 8 | static_cast<unsigned char>(payload[1]));
+    }
+};
+
+// a server frame (never masked)
+std::optional<Frame> read_frame(Client& c) {
+    auto head = c.read_n(2);
+    if (not head) {
+        return std::nullopt;
+    }
+    Frame f;
+    f.fin    = (*head)[0] & 0x80;
+    f.opcode = (*head)[0] & 0x0f;
+    std::uint64_t len = (*head)[1] & 0x7f;
+    if (len >= 126) {
+        auto ext = c.read_n(len == 126 ? 2 : 8);
+        if (not ext) {
+            return std::nullopt;
+        }
+        len = 0;
+        for (auto b : *ext) {
+            len = len << 8 | static_cast<unsigned char>(b);
+        }
+    }
+    auto payload = c.read_n(len);
+    if (not payload) {
+        return std::nullopt;
+    }
+    f.payload = *payload;
+    return f;
+}
+
+void open_websocket(Client& c) {
+    c.send(upgrade_request());
+    auto response = c.read_response();
+    REQUIRE(response);
+    REQUIRE(response->status == 101);
+}
+
+constexpr std::uint8_t op_cont = 0x0, op_text = 0x1, op_bin = 0x2, op_close = 0x8, op_ping = 0x9, op_pong = 0xa;
+
+}
+
+TEST_CASE("http connection handling", "[Server]") {
+    TestServer server;
+    Client c{server.port};
+
+    SECTION("keep-alive") {
+        for (auto word : {"a", "b"}) {
+            c.send(get("/"s + word));
+            auto r = c.read_response();
+            REQUIRE(r);
+            CHECK(r->status == 200);
+            CHECK(r->body == word);
+        }
+    }
+    SECTION("pipelined requests are answered in order") {
+        c.send(get("/one") + get("/two") + "POST /three HTTP/1.1\r\nHost: test\r\nContent-Length: 4\r\n\r\nbody");
+        for (auto expected : {"one", "two", "three:body"}) {
+            auto r = c.read_response();
+            REQUIRE(r);
+            CHECK(r->body == expected);
+        }
+    }
+    SECTION("Connection: close") {
+        c.send(get("/a", "Connection: close\r\n"));
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->headers["connection"] == "close");
+        CHECK(c.at_eof());
+    }
+    SECTION("HTTP/1.0 closes after the response") {
+        c.send("GET /a HTTP/1.0\r\n\r\n");
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 200);
+        CHECK(c.at_eof());
+    }
+    SECTION("a half-closed client gets its responses") {
+        c.send(get("/a") + get("/b"));
+        ::shutdown(c.fd, SHUT_WR);
+        for (auto expected : {"a", "b"}) {
+            auto r = c.read_response();
+            REQUIRE(r);
+            CHECK(r->body == expected);
+        }
+        CHECK(c.at_eof());
+    }
+    SECTION("HEAD keeps the framing") {
+        c.send("HEAD /abc HTTP/1.1\r\nHost: test\r\n\r\n" + get("/next"));
+        auto head = c.read_response(true);
+        REQUIRE(head);
+        CHECK(head->status == 200);
+        CHECK(head->headers["content-length"] == "3");
+        auto next = c.read_response();
+        REQUIRE(next);
+        CHECK(next->body == "next");
+    }
+    SECTION("Expect: 100-continue") {
+        c.send("POST /x HTTP/1.1\r\nHost: test\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n");
+        auto interim = c.read_response();
+        REQUIRE(interim);
+        CHECK(interim->status == 100);
+        c.send("hi");
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->body == "x:hi");
+    }
+    SECTION("an oversized header is refused") {
+        c.send("GET / HTTP/1.1\r\nHost: test\r\nX-Big: " + std::string(70 * 1024, 'x'));
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 431);
+        CHECK(c.at_eof());
+    }
+    SECTION("an oversized body is refused") {
+        c.send("POST /x HTTP/1.1\r\nHost: test\r\nContent-Length: 20000000\r\n\r\n");
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 413);
+        CHECK(c.at_eof());
+    }
+    SECTION("a malformed request is answered and closed") {
+        c.send("GET / HTTP/1.1\r\nbroken header line\r\n\r\n");
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 400);
+        CHECK(c.at_eof());
+    }
+}
+
+TEST_CASE("websocket upgrade", "[Server]") {
+    TestServer server;
+    Client c{server.port};
+
+    SECTION("accepted") {
+        c.send(upgrade_request());
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 101);
+        CHECK(r->headers["sec-websocket-accept"] == ws_accept);
+    }
+    SECTION("an invalid key is refused") {
+        c.send(upgrade_request("abc"));
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 400);
+    }
+    SECTION("an unknown path is refused") {
+        c.send("GET /nope/ HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+               "Sec-WebSocket-Key: "s + ws_key + "\r\nSec-WebSocket-Version: 13\r\n\r\n");
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 404);
+    }
+}
+
+TEST_CASE("websocket framing", "[Server][Websocket]") {
+    TestServer server;
+    Client c{server.port};
+    open_websocket(c);
+
+    SECTION("text and binary messages of all length encodings") {
+        for (std::size_t size : {5uz, 300uz, 70000uz}) { // 7 bit, 16 bit and 64 bit payload length
+            auto text = std::string(size, 'a');
+            c.send(frame(op_text, text));
+            auto echo = read_frame(c);
+            REQUIRE(echo);
+            CHECK(echo->opcode == op_text);
+            CHECK(echo->payload == text);
+        }
+        auto bin = "\x00\x01\xff"s;
+        c.send(frame(op_bin, bin));
+        auto echo = read_frame(c);
+        REQUIRE(echo);
+        CHECK(echo->opcode == op_bin);
+        CHECK(echo->payload == bin);
+    }
+    SECTION("frames split across reads") {
+        auto f = frame(op_text, "split");
+        c.send(f.substr(0, 3));
+        std::this_thread::sleep_for(std::chrono::milliseconds{50});
+        c.send(f.substr(3));
+        auto echo = read_frame(c);
+        REQUIRE(echo);
+        CHECK(echo->payload == "split");
+    }
+    SECTION("fragmented message with a ping in between") {
+        c.send(frame(op_text, "Hel", false) + frame(op_ping, "p") + frame(op_cont, "lo"));
+        auto pong = read_frame(c);
+        REQUIRE(pong);
+        CHECK(pong->opcode == op_pong);
+        CHECK(pong->payload == "p");
+        auto echo = read_frame(c);
+        REQUIRE(echo);
+        CHECK(echo->opcode == op_text);
+        CHECK(echo->payload == "Hello");
+    }
+    SECTION("the close handshake echoes the code") {
+        c.send(frame(op_close, close_payload(1001, "bye")));
+        auto close = read_frame(c);
+        REQUIRE(close);
+        CHECK(close->opcode == op_close);
+        CHECK(close->close_code() == 1001);
+        CHECK(c.at_eof());
+        CHECK(server.echo.closes == 1);
+    }
+
+    auto expect_close = [&](std::uint16_t code) {
+        auto close = read_frame(c);
+        REQUIRE(close);
+        CHECK(close->opcode == op_close);
+        CHECK(close->close_code() == code);
+    };
+    SECTION("protocol errors") {
+        SECTION("unmasked frame") {
+            c.send(frame(op_text, "x", true, false));
+            expect_close(1002);
+        }
+        SECTION("reserved bits") {
+            c.send(frame(op_text, "x", true, true, 0x40));
+            expect_close(1002);
+        }
+        SECTION("unknown opcode") {
+            c.send(frame(0x3, "x"));
+            expect_close(1002);
+        }
+        SECTION("fragmented control frame") {
+            c.send(frame(op_ping, "x", false));
+            expect_close(1002);
+        }
+        SECTION("continuation without a start") {
+            c.send(frame(op_cont, "x"));
+            expect_close(1002);
+        }
+        SECTION("invalid close code") {
+            c.send(frame(op_close, close_payload(1005)));
+            expect_close(1002);
+        }
+    }
+    SECTION("invalid utf-8") {
+        c.send(frame(op_text, "\xff\xfe"));
+        expect_close(1007);
+    }
+    SECTION("message too big") {
+        // only the header: the size is checked before the payload is waited for
+        auto f = frame(op_bin, "");
+        f[1] = static_cast<char>(0x80 | 127);
+        std::string len;
+        for (int i{7}; i >= 0; --i) {
+            len += static_cast<char>((std::uint64_t{16} * 1024 * 1024 + 1) >> (i * 8));
+        }
+        c.send(f.substr(0, 2) + len + f.substr(2));
+        expect_close(1009);
+    }
+}
