@@ -96,6 +96,21 @@ struct ConnectionHandler::Pimpl {
 
     std::atomic<size_t> outBufferSize{0};
 
+    // back-pressure: stop reading (and thus producing responses) while this much output is queued, e.g. for a client
+    // that pipelines requests but never reads; reading resumes once the output has drained below it
+    static constexpr std::size_t max_queued_output = 1024 * 1024;
+
+    int armFlags(bool want_out) const {
+        int flags = EPOLLHUP|EPOLLRDHUP|EPOLLONESHOT;
+        if (outBufferSize < max_queued_output) {
+            flags |= EPOLLIN;
+        }
+        if (want_out) {
+            flags |= EPOLLOUT;
+        }
+        return flags;
+    }
+
     // only while the connection speaks http (websockets are long lived, and may use auto ping instead)
     std::atomic<std::shared_ptr<IdleGuard>> idle_guard;
 
@@ -150,7 +165,7 @@ struct ConnectionHandler::Pimpl {
                 // queue job
                 transmit_jobs.emplace_back(std::move(job));
                 // send when the socket is ready
-                epoll.modFD(con, EPOLLIN|EPOLLOUT|EPOLLHUP|EPOLLRDHUP|EPOLLONESHOT);
+                epoll.modFD(con, armFlags(true));
                 return;
             }
         }
@@ -169,9 +184,9 @@ struct ConnectionHandler::Pimpl {
             close(false);
             return;
         }
-        int mod_flags = EPOLLIN|EPOLLHUP|EPOLLRDHUP|EPOLLONESHOT;
+        bool want_out = false;
 
-        if ((flags & EPOLLIN) and protocol) {
+        if ((flags & EPOLLIN) and protocol and outBufferSize < max_queued_output) {
             // limit how much is read per event; the remainder is picked up when epoll fires again
             constexpr std::size_t max_read_per_event = 64 * 1024;
             for (std::size_t read_total = 0; read_total < max_read_per_event;) {
@@ -252,7 +267,7 @@ struct ConnectionHandler::Pimpl {
         {
             std::lock_guard lock{transmit_job_mutex};
             if (not transmit_jobs.empty()) {
-                mod_flags |= EPOLLOUT;
+                want_out = true;
             } else if (not protocol and con.valid()) {
                 // everything has been flushed and there is no protocol to pass data to (anymore): we are done
                 // (the protocol could also have changed during the handling of a callback)
@@ -263,7 +278,7 @@ struct ConnectionHandler::Pimpl {
         if (con.valid()) {
             // up to here con might have been closed (and thus deregistered from epoll)
             // we only need to rearm the epoll handle if the connection is still open
-            epoll.modFD(con, mod_flags);
+            epoll.modFD(con, armFlags(want_out));
         }
     }
 
