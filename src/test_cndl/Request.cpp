@@ -68,6 +68,39 @@ TEST_CASE("parse_header", "[Request]") {
         CHECK(error_code([] { cndl::parse_header("GET / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n"); }) == 400);
         CHECK(error_code([] { cndl::parse_header("GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n"); }) == 501);
     }
+
+    SECTION("invalid request lines") {
+        CHECK(error_code([] { cndl::parse_header("GET / FOO\r\nHost: h\r\n"); }) == 400);
+        CHECK(error_code([] { cndl::parse_header("GET / HTTP/1.1 \r\nHost: h\r\n"); }) == 400);
+        CHECK(error_code([] { cndl::parse_header("GET /  HTTP/1.1\r\nHost: h\r\n"); }) == 400);
+        CHECK(error_code([] { cndl::parse_header("GET  / HTTP/1.1\r\nHost: h\r\n"); }) == 400);
+        CHECK(error_code([] { cndl::parse_header(" GET / HTTP/1.1\r\nHost: h\r\n"); }) == 400);
+        CHECK(error_code([] { cndl::parse_header("G(T / HTTP/1.1\r\nHost: h\r\n"); }) == 400);
+        CHECK(error_code([] { cndl::parse_header("GET foo HTTP/1.1\r\nHost: h\r\n"); }) == 400);
+        CHECK(error_code([] { cndl::parse_header("GET * HTTP/1.1\r\nHost: h\r\n"); }) == 400);
+        CHECK(error_code([] { cndl::parse_header("GET ftp://h/ HTTP/1.1\r\nHost: h\r\n"); }) == 400);
+        CHECK(error_code([] { cndl::parse_header("GET / HTTP/2.0\r\nHost: h\r\n"); }) == 505);
+        CHECK(cndl::parse_header("OPTIONS * HTTP/1.1\r\nHost: h\r\n").resource == "*");
+    }
+
+    SECTION("Host header") {
+        CHECK(error_code([] { cndl::parse_header("GET / HTTP/1.1\r\n"); }) == 400);
+        CHECK(error_code([] { cndl::parse_header("GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n"); }) == 400);
+        CHECK(cndl::parse_header("GET / HTTP/1.0\r\n").version == "HTTP/1.0");
+    }
+
+    SECTION("absolute-form targets") {
+        auto a = cndl::parse_header("GET http://example.com:8080/p%20q?x=1 HTTP/1.1\r\nHost: other\r\n");
+        CHECK(a.resource == "/p q");
+        CHECK(a.url == "/p q?x=1");
+        CHECK(a.url_args.find("x")->second == "1");
+        CHECK(a.fields.count("host") == 1);
+        CHECK(a.fields.find("host")->second == "example.com:8080");
+
+        auto b = cndl::parse_header("GET HTTPS://example.com?y=2 HTTP/1.1\r\nHost: example.com\r\n");
+        CHECK(b.resource == "/");
+        CHECK(b.url_args.find("y")->second == "2");
+    }
 }
 
 TEST_CASE("readMultipartBody", "[Request]") {

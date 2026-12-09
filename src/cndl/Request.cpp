@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <optional>
 
 namespace cndl {
 
@@ -146,12 +147,54 @@ Request::Header parse_header(std::string_view request) {
     }
 
     auto raw_url = std::string_view{request.data()+method_end+1, URL_end-method_end-1};
+    auto method  = request_line.substr(0, method_end);
+    auto version = request_line.substr(URL_end+1);
 
-    header.method = request.substr(0, method_end);
+    // method = token (RFC 9110, 9.1)
+    auto is_tchar = [](char c) {
+        return (c >= '0' and c <= '9') or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
+            or std::string_view{"!#$%&'*+-.^_`|~"}.find(c) != std::string_view::npos;
+    };
+    if (method.empty() or not std::all_of(begin(method), end(method), is_tchar)) {
+        throw Error(400, "invalid method");
+    }
+
+    // HTTP-version = "HTTP/" DIGIT "." DIGIT (RFC 9112, 2.3); this also rejects extra spaces in the request line
+    auto is_digit = [](char c) { return c >= '0' and c <= '9'; };
+    if (version.size() != 8 or not version.starts_with("HTTP/") or not is_digit(version[5]) or version[6] != '.'
+        or not is_digit(version[7])) {
+        throw Error(400, "invalid HTTP version");
+    }
+    if (version[5] != '1') {
+        throw Error(505, "HTTP version not supported");
+    }
+
+    // request-target (RFC 9112, 3.2): origin-form, absolute-form, or asterisk-form (OPTIONS only).
+    // An absolute-form target is turned into origin-form, its authority replaces the Host header (RFC 9112, 3.2.2)
+    std::string origin_form;
+    std::optional<std::string> authority;
+    if (raw_url.starts_with('/') or (raw_url == "*" and method == "OPTIONS")) {
+        // used as is
+    } else if (auto scheme_end = raw_url.find("://"); scheme_end != std::string_view::npos
+               and (to_lower(raw_url.substr(0, scheme_end)) == "http" or to_lower(raw_url.substr(0, scheme_end)) == "https")) {
+        auto rest = raw_url.substr(scheme_end + 3);
+        auto authority_end = std::min(rest.find_first_of("/?"), rest.size());
+        authority = std::string{rest.substr(0, authority_end)};
+        if (authority->empty()) {
+            throw Error(400, "invalid request target");
+        }
+        auto path = rest.substr(authority_end);
+        origin_form = (path.starts_with('/') ? "" : "/") + std::string{path};
+        raw_url = origin_form;
+    } else {
+        throw Error(400, "invalid request target");
+    }
+
+    header.method = method;
     header.url = url_unescape(raw_url);
     // split off the query before unescaping, an encoded '?' (%3F) belongs to the path
     header.resource = url_unescape(raw_url.substr(0, raw_url.find('?')));
-    header.version = request_line.substr(URL_end+1);
+    header.version = version;
 
     auto trailer_idx = raw_url.find('?');
     if (trailer_idx != std::string_view::npos and trailer_idx + 1 < raw_url.size()) {
@@ -181,6 +224,10 @@ Request::Header parse_header(std::string_view request) {
     }
 
     header.fields = parse_fields(request.substr(first_line_end+2));
+    if (authority) {
+        header.fields.erase("host");
+        header.fields.emplace("host", std::move(*authority));
+    }
 
     // a transfer coding (e.g. chunked) changes the message framing; it is not supported,
     // so refuse the request instead of misreading the body as the next request (request smuggling)
@@ -200,6 +247,11 @@ Request::Header parse_header(std::string_view request) {
             throw Error(400, "conflicting content-length");
         }
         header.content_length = content_length;
+    }
+
+    // a HTTP/1.1 request needs exactly one Host header (RFC 9112, 3.2)
+    if (auto host_count = header.fields.count("host"); host_count > 1 or (host_count == 0 and version != "HTTP/1.0")) {
+        throw Error(400, "missing or duplicate Host header");
     }
 
     auto cookies = header.fields.equal_range("cookie");
