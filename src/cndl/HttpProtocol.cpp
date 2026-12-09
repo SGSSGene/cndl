@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <span>
 
 #include <openssl/sha.h>
 
@@ -134,6 +135,15 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                         header.reset();
                         protocol_change = nullptr;
                         throw Error(413, "request body too large");
+                    }
+                    // the client waits for an interim response before sending the body (RFC 9110, 10.1.1);
+                    // the expectation is ignored for HTTP/1.0, and not needed if the body has already arrived
+                    auto expect = header->fields.find("expect");
+                    if (expect != header->fields.end() and ignore_case_cmp(expect->second, "100-continue"sv)
+                        and header->version != "HTTP/1.0" and received.size() < header->content_length) {
+                        constexpr auto interim = "HTTP/1.1 100 Continue\r\n\r\n"sv;
+                        auto bytes = std::as_bytes(std::span{interim});
+                        connection_handler->write(ByteBuf{bytes.begin(), bytes.end()});
                     }
                 }
             }
