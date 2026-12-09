@@ -157,6 +157,9 @@ struct ConnectionHandler::Pimpl {
     }
 
     ~Pimpl() {
+        // first: ~Websocket waits for send()/close() calls still running on other threads, which use the other members
+        // (write(): transmit queue, outBufferSize, idle_guard, ...); they must not be destroyed yet
+        protocol.reset();
         // normally already done by close(); never shut down a socket number that might get reused
         if (auto guard = idle_guard.exchange(nullptr)) {
             std::lock_guard lock{guard->mutex};
