@@ -40,6 +40,10 @@ struct ConnectionHandler {
 
     void close(bool blocking); // closes the underlying socket and removes it from the IO loop
 
+    // shuts the socket down; the connection then closes itself from its own IO callback. Unlike close() it is
+    // safe from any thread, and never destroys the connection synchronously
+    void shutdown();
+
     size_t getOutBufferSize() const;
 
     Dispatcher& getDispatcher();

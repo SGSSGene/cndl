@@ -215,14 +215,21 @@ struct ConnectionHandler::Pimpl {
         }
 
         if (flags & EPOLLOUT) {
-            std::lock_guard lock{transmit_job_mutex};
+            // after-sent callbacks are called without the transmit lock (they may take other locks, e.g. the auto ping
+            // state, which are held by threads waiting for the transmit lock)
+            std::vector<AfterSentCB> after_sent;
+            std::unique_lock lock{transmit_job_mutex};
             bool sent_something = false;
             while (not transmit_jobs.empty()) {
                 auto job = transmit_jobs.begin();
 
                 // update buffer size and flush
                 auto to_send = std::get<0>(*job).size() - std::get<1>(*job);
-                bool job_sent = flush_job(*job, con);
+                AfterSentCB cb;
+                bool job_sent = flush_job(*job, con, &cb);
+                if (cb) {
+                    after_sent.emplace_back(std::move(cb));
+                }
                 auto remaining = std::get<0>(*job).size() - std::get<1>(*job);
 
                 outBufferSize -= to_send - remaining;
@@ -235,6 +242,10 @@ struct ConnectionHandler::Pimpl {
                     break;
                 }
                 transmit_jobs.erase(job);
+            }
+            lock.unlock();
+            for (auto& cb : after_sent) {
+                cb();
             }
         }
 
@@ -260,9 +271,19 @@ struct ConnectionHandler::Pimpl {
         stopIdleGuard();
         // removing the connection from epoll may destroy this object (when not called from within the
         // connection's own epoll callback, e.g. from a timer): keep the socket in a local until it is closed
-        auto socket = std::move(con);
+        auto socket = [&] {
+            std::lock_guard lock{transmit_job_mutex}; // write() and shutdown() use con under this lock
+            return std::move(con);
+        }();
         epoll.rmFD(socket, blocking);
         socket.close();
+    }
+
+    void shutdown() {
+        std::lock_guard lock{transmit_job_mutex};
+        if (con.valid()) {
+            ::shutdown(con, SHUT_RDWR);
+        }
     }
 
     size_t getOutBufferSize() const {
@@ -284,6 +305,10 @@ void ConnectionHandler::write(ByteBuf out_buf, AfterSentCB on_after_sent) {
 
 void ConnectionHandler::close(bool blocking) {
     pimpl->close(blocking);
+}
+
+void ConnectionHandler::shutdown() {
+    pimpl->shutdown();
 }
 size_t ConnectionHandler::getOutBufferSize() const {
     return pimpl->getOutBufferSize();

@@ -203,7 +203,28 @@ Websocket::ConsumeResult Websocket::parseFrames(ByteView bv, std::size_t& consum
 }
 
 Websocket::~Websocket() {
+    // onClose is called exactly once, also if the connection is torn down without a close handshake
+    if (not closed.exchange(true)) {
+        notifyClose();
+    }
+    {
+        // send()/ping()/close() may still run on other threads (they were allowed until onClose returned)
+        std::unique_lock lock{api_mutex};
+        api_cv.wait(lock, [&] { return api_calls == 0; });
+    }
     stopAutoPing();
+}
+
+Websocket::ApiCall::ApiCall(Websocket& i_ws) : ws{i_ws} {
+    std::lock_guard lock{ws.api_mutex};
+    ++ws.api_calls;
+}
+
+Websocket::ApiCall::~ApiCall() {
+    std::lock_guard lock{ws.api_mutex};
+    if (--ws.api_calls == 0) {
+        ws.api_cv.notify_all();
+    }
 }
 
 void Websocket::onPeerClose() {
@@ -236,6 +257,7 @@ void Websocket::stopAutoPing() {
 }
 
 void Websocket::send(BinMessage message, OpCode opcode, bool fin, AfterSentCB on_after_sent) {
+    ApiCall call{*this};
     if (closed) {
         return; // the connection is (being) closed, nothing may be sent after the close frame
     }
@@ -303,10 +325,12 @@ void Websocket::close(CloseCode code,AnyMessage reason) {
             return BinMessage{reinterpret_cast<std::byte const*>(msg.data()), msg.size()};
     }}, reason);
 
+    ApiCall call{*this}; // the Websocket is not destroyed before the close frame is queued (see ~Websocket)
     if (closed.exchange(true)) {
         return; // already closed, onClose was already called
     }
-    stopAutoPing();
+    // the auto ping is stopped by ~Websocket: it may not be waited for here, a timer callback may be calling close()
+    // (its pings are not sent anymore, send() refuses after close)
 
     std::vector<std::byte> payload;
     payload.reserve(bm.size() + 2);
@@ -314,8 +338,9 @@ void Websocket::close(CloseCode code,AnyMessage reason) {
     payload.emplace_back(std::byte((static_cast<uint16_t>(code) >> 0) & 0xff));
     std::copy(begin(bm), end(bm), std::back_inserter(payload));
     notifyClose();
+    // shutdown instead of close: this may run on any thread, the connection closes itself on its IO thread
     writeFrame({payload.data(), payload.size()}, OpCode::close, true, [ch=connection_handler]{
-        ch->close(false);
+        ch->shutdown();
     });
 }
 

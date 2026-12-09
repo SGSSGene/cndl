@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <mutex>
 #include <string_view>
@@ -58,6 +59,12 @@ struct Websocket : ProtocolHandler {
     void onPeerClose() override;
 
     // called from the application
+    //
+    // Threading: send(), ping() and close() may be called from any thread until the handler's onClose(ws) has
+    // returned; afterwards the Websocket may be destroyed at any time. onClose is called exactly once, before
+    // destruction, and close() calls it synchronously. A safe pattern for using a Websocket from other threads: keep
+    // the open Websockets in a container guarded by a mutex, send/close while holding that mutex, and remove the
+    // Websocket under the same mutex in onClose (use a recursive mutex if close() is called while holding it).
     void send(AnyMessage message, AfterSentCB on_after_sent={});
     void ping(AnyMessage message, AfterSentCB on_after_sent={}); // max payload length is 125
 
@@ -85,6 +92,17 @@ private:
     void notifyClose() noexcept; // calls handler->onClose, exceptions are swallowed
 
     std::atomic<bool> closed{false}; // set once the socket is closed (by us or the peer), onClose was called
+
+    // counts send()/close() calls in progress (possibly on other threads); the destructor waits for them.
+    // No lock is held while user code (onClose, after-sent callbacks) runs
+    std::mutex api_mutex;
+    std::condition_variable api_cv;
+    int api_calls{0};
+    struct ApiCall {
+        explicit ApiCall(Websocket& ws);
+        ~ApiCall();
+        Websocket& ws;
+    };
     WebsocketHandler* handler{nullptr};
     std::vector<std::byte> frag_buffer;
     OpCode cur_opcode{};
