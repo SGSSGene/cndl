@@ -11,9 +11,6 @@
 namespace cndl {
 
 namespace {
-constexpr std::uint64_t max_message_size = 16 * 1024 * 1024; // max size of a (reassembled) message
-// how long to wait for the peer to close the connection after the close frame was sent
-constexpr auto close_grace = std::chrono::milliseconds{5000};
 
 // text messages must be valid UTF-8 (RFC 6455, 8.1): no overlong encodings, surrogates or code points > U+10FFFF
 bool is_valid_utf8(std::basic_string_view<std::byte> s) {
@@ -128,6 +125,7 @@ Websocket::ConsumeResult Websocket::parseFrames(ByteView bv, std::size_t& consum
             cur_consumed += 8;
         }
 
+        std::uint64_t const max_message_size = connection_handler->getLimits().max_message_size;
         if (payload_len > max_message_size or frag_buffer.size() + payload_len > max_message_size) {
             close(CloseCode::message_too_big, "message too big");
             return Websocket::ConsumeResult{consumed, ProtocolChange{nullptr}};
@@ -369,7 +367,7 @@ void Websocket::sendClose(BinMessage payload) {
     // sending side is shut down, so the peer can still answer with its close frame (RFC 6455, 7.1.1); if it does not
     // close the connection, it is closed after a grace period
     writeFrame(payload, OpCode::close, true, [ch=connection_handler]{
-        ch->shutdown(close_grace);
+        ch->shutdown(ch->getLimits().close_timeout);
     });
 }
 

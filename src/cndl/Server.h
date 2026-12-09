@@ -3,6 +3,7 @@
 #pragma once
 
 #include "Dispatcher.h"
+#include "Limits.h"
 
 #include <simplyfile/Epoll.h>
 #include <simplyfile/socket/Host.h>
@@ -21,6 +22,10 @@ struct Server {
     void listen(simplyfile::Host const& host, int backlog=SOMAXCONN);
 
     Dispatcher& getDispatcher();
+
+    // limits and timeouts for connections accepted from now on; throws std::invalid_argument for zero values
+    void setLimits(Limits const& limits);
+    Limits getLimits() const;
 
     simplyfile::Epoll& getEpoll();
 

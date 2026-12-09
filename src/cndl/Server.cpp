@@ -5,6 +5,7 @@
 #include "ConnectionHandler.h"
 
 #include <list>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 
@@ -20,6 +21,9 @@ struct Server::Pimpl {
     std::list<simplyfile::ServerSocket> server_sockets;
 
     simplyfile::Epoll& m_epoll;
+
+    mutable std::mutex limits_mutex; // the accept callback reads them on an IO thread
+    Limits limits;
 
     // reserved file descriptor: when the process runs out of fds, it is released to accept and drop the pending
     // connection; otherwise that connection stays in the backlog and accepting is retried forever
@@ -75,7 +79,11 @@ struct Server::Pimpl {
                     client->setFlags(O_NONBLOCK);
 
                     int fd = *client;
-                    m_epoll.addFD(fd, ConnectionHandler{std::move(*client), m_epoll, dispatcher}, EPOLLIN|EPOLLHUP|EPOLLONESHOT, "cndl::io");
+                    auto connection_limits = [&] {
+                        std::lock_guard lock{limits_mutex};
+                        return limits;
+                    }();
+                    m_epoll.addFD(fd, ConnectionHandler{std::move(*client), m_epoll, dispatcher, connection_limits}, EPOLLIN|EPOLLHUP|EPOLLONESHOT, "cndl::io");
                 } catch (std::exception const&) {
                     // e.g. no fd left for the connection's timer: drop this connection (its socket is closed when
                     // the client/handler goes out of scope), but never leave the listening socket disarmed
@@ -106,6 +114,21 @@ Server& Server::operator=(Server&& rhs) noexcept {
 
 Dispatcher& Server::getDispatcher() {
     return pimpl->dispatcher;
+}
+
+void Server::setLimits(Limits const& limits) {
+    using namespace std::chrono_literals;
+    if (limits.max_header_size == 0 or limits.max_read_per_event == 0 or limits.max_queued_output == 0
+        or limits.idle_timeout <= 0ms or limits.request_timeout <= 0ms or limits.close_timeout <= 0ms) {
+        throw std::invalid_argument("limits and timeouts must be positive");
+    }
+    std::lock_guard lock{pimpl->limits_mutex};
+    pimpl->limits = limits;
+}
+
+Limits Server::getLimits() const {
+    std::lock_guard lock{pimpl->limits_mutex};
+    return pimpl->limits;
 }
 
 void Server::listen(simplyfile::Host const& host, int backlog) {

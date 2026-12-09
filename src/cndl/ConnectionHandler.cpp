@@ -7,6 +7,7 @@
 
 #include <simplyfile/Timer.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -95,6 +96,7 @@ struct ConnectionHandler::Pimpl {
     ClientSocket con;
     Epoll& epoll;
     Dispatcher& dispatcher;
+    Limits const limits;
 
     ByteBuf in_buf;
     std::vector<TransmitJob> transmit_jobs;
@@ -104,10 +106,6 @@ struct ConnectionHandler::Pimpl {
 
     std::atomic<size_t> outBufferSize{0};
 
-    // back-pressure: stop reading (and thus producing responses) while this much output is queued, e.g. for a client
-    // that pipelines requests but never reads; reading resumes once the output has drained below it
-    static constexpr std::size_t max_queued_output = 1024 * 1024;
-
     // set once no more input is read: the peer shut down its sending side (EOF), or there is no protocol to pass
     // data to anymore. Then EPOLLIN is not armed, it would report the EOF over and over while output is flushed
     std::atomic<bool> input_done{false};
@@ -115,7 +113,9 @@ struct ConnectionHandler::Pimpl {
     int armFlags(bool want_out) const {
         // no EPOLLRDHUP: a peer that only shut down its sending side still gets its responses, see the EOF handling
         int flags = EPOLLHUP|EPOLLONESHOT;
-        if (not input_done and outBufferSize < max_queued_output) {
+        // back-pressure: stop reading (and thus producing responses) while too much output is queued, e.g. for a
+        // client that pipelines requests but never reads; reading resumes once the output has drained below it
+        if (not input_done and outBufferSize < limits.max_queued_output) {
             flags |= EPOLLIN;
         }
         if (want_out) {
@@ -127,14 +127,20 @@ struct ConnectionHandler::Pimpl {
     // only while the connection speaks http (websockets are long lived, and may use auto ping instead)
     std::atomic<std::shared_ptr<IdleGuard>> idle_guard;
 
-    Pimpl(ClientSocket i_con, Epoll& i_epoll, Dispatcher& i_dispatcher, ConnectionHandler* i_handler)
+    Pimpl(ClientSocket i_con, Epoll& i_epoll, Dispatcher& i_dispatcher, Limits const& i_limits, ConnectionHandler* i_handler)
       : con{std::move(i_con)}
       , epoll{i_epoll}
       , dispatcher{i_dispatcher}
+      , limits{i_limits}
       , protocol{std::make_unique<HttpProtocol>(i_handler)}
     {
-        // http: closed after 60-90s without any traffic, or after 5-5.5min without sending anything back
-        startIdleGuard(std::chrono::seconds{30}, 2, 10, false);
+        // http: closed after idle_timeout without any traffic, or after request_timeout without sending anything back;
+        // checked every idle_timeout/2 (with the defaults: after 60-90s, or after 5-5.5min)
+        auto tick = std::max(limits.idle_timeout / 2, std::chrono::milliseconds{1});
+        auto ticks = [&](std::chrono::milliseconds timeout) {
+            return std::max(1, static_cast<int>((timeout + tick - std::chrono::milliseconds{1}) / tick));
+        };
+        startIdleGuard(tick, ticks(limits.idle_timeout), ticks(limits.request_timeout), false);
     }
 
     void startIdleGuard(std::chrono::nanoseconds tick, int max_idle_ticks, int max_ticks_without_reply, bool grace_period) {
@@ -218,10 +224,9 @@ struct ConnectionHandler::Pimpl {
         bool want_out = false;
         bool eof = false;
 
-        if ((flags & EPOLLIN) and protocol and outBufferSize < max_queued_output) {
+        if ((flags & EPOLLIN) and protocol and outBufferSize < limits.max_queued_output) {
             // limit how much is read per event; the remainder is picked up when epoll fires again
-            constexpr std::size_t max_read_per_event = 64 * 1024;
-            for (std::size_t read_total = 0; read_total < max_read_per_event;) {
+            for (std::size_t read_total = 0; read_total < limits.max_read_per_event;) {
                 constexpr int read_size = 4096;
                 auto head = in_buf.size();
                 in_buf.resize(head+read_size);
@@ -394,9 +399,13 @@ void ConnectionHandler::operator()(int flags) {
     (*pimpl)(flags);
 }
 
-ConnectionHandler::ConnectionHandler(ClientSocket cs, Epoll& load_balancer, Dispatcher& dispatcher)
-  : pimpl{std::make_unique<Pimpl>(std::move(cs), load_balancer, dispatcher, this)}
+ConnectionHandler::ConnectionHandler(ClientSocket cs, Epoll& load_balancer, Dispatcher& dispatcher, Limits const& limits)
+  : pimpl{std::make_unique<Pimpl>(std::move(cs), load_balancer, dispatcher, limits, this)}
 {}
+
+Limits const& ConnectionHandler::getLimits() const {
+    return pimpl->limits;
+}
 
 ConnectionHandler::ConnectionHandler(ConnectionHandler&& rhs) noexcept
   : pimpl{std::move(rhs.pimpl)}

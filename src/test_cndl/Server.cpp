@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -63,7 +64,8 @@ struct TestServer {
     std::atomic<bool> stop{false};
     std::thread loop;
 
-    TestServer() {
+    explicit TestServer(cndl::Limits const& limits = {}) {
+        server.setLimits(limits);
         for (auto const& host : simplyfile::getHosts("127.0.0.1", std::to_string(port))) {
             server.listen(host);
         }
@@ -481,4 +483,80 @@ TEST_CASE("websocket framing", "[Server][Websocket]") {
         c.send(f.substr(0, 2) + len + f.substr(2));
         expect_close(1009);
     }
+}
+
+TEST_CASE("configurable limits and timeouts", "[Server]") {
+    using namespace std::chrono_literals;
+    cndl::Limits limits;
+    limits.max_header_size  = 1024;
+    limits.max_body_size    = 10;
+    limits.max_message_size = 50;
+    limits.idle_timeout     = 400ms; // checked every 200ms
+    limits.request_timeout  = 600ms;
+    TestServer server{limits};
+    Client c{server.port};
+
+    SECTION("header size") {
+        c.send(get("/a", "X-Big: " + std::string(2000, 'x') + "\r\n"));
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 431);
+    }
+    SECTION("body size") {
+        c.send("POST /x HTTP/1.1\r\nHost: test\r\nContent-Length: 10\r\n\r\n0123456789");
+        auto ok = c.read_response();
+        REQUIRE(ok);
+        CHECK(ok->status == 200);
+        c.send("POST /x HTTP/1.1\r\nHost: test\r\nContent-Length: 11\r\n\r\n");
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 413);
+    }
+    SECTION("websocket message size") {
+        open_websocket(c);
+        c.send(frame(op_bin, std::string(50, 'a')));
+        auto echo = read_frame(c);
+        REQUIRE(echo);
+        CHECK(echo->payload.size() == 50);
+        c.send(frame(op_bin, std::string(51, 'a')));
+        auto close = read_frame(c);
+        REQUIRE(close);
+        CHECK(close->opcode == op_close);
+        CHECK(close->close_code() == 1009);
+    }
+    SECTION("idle timeout") {
+        auto start = std::chrono::steady_clock::now();
+        CHECK(c.at_eof());
+        auto elapsed = std::chrono::steady_clock::now() - start;
+        CHECK(elapsed >= 300ms);
+        CHECK(elapsed < 2s);
+    }
+    SECTION("request timeout: a request that is sent too slowly") {
+        auto start = std::chrono::steady_clock::now();
+        bool closed = false;
+        // one byte every 100ms keeps the connection from being idle, but the request never completes
+        for (int i{0}; i < 30 and not closed; ++i) {
+            if (::send(c.fd, "x", 1, MSG_NOSIGNAL) <= 0) {
+                closed = true;
+                break;
+            }
+            std::this_thread::sleep_for(100ms);
+            char b;
+            auto r = ::recv(c.fd, &b, 1, MSG_DONTWAIT);
+            closed = r == 0 or (r < 0 and errno != EAGAIN and errno != EWOULDBLOCK);
+        }
+        auto elapsed = std::chrono::steady_clock::now() - start;
+        CHECK(closed);
+        CHECK(elapsed >= 500ms);
+        CHECK(elapsed < 2s);
+    }
+}
+
+TEST_CASE("invalid limits are refused", "[Server]") {
+    simplyfile::Epoll epoll;
+    cndl::Server server{epoll};
+    cndl::Limits limits;
+    limits.idle_timeout = std::chrono::milliseconds{0};
+    CHECK_THROWS_AS(server.setLimits(limits), std::invalid_argument);
+    CHECK(server.getLimits().idle_timeout == cndl::Limits{}.idle_timeout);
 }

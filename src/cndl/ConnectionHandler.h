@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "Limits.h"
 #include "unique_function.h"
 
 #include <simplyfile/Epoll.h>
@@ -26,7 +27,7 @@ struct ConnectionHandler {
     using AfterSentCB = unique_func<void()>;
     using TransmitJob = std::tuple<ByteBuf, std::size_t, AfterSentCB>;
 
-    ConnectionHandler(ClientSocket cs, Epoll& load_balancer, Dispatcher& dispatcher);
+    ConnectionHandler(ClientSocket cs, Epoll& load_balancer, Dispatcher& dispatcher, Limits const& limits = {});
     ~ConnectionHandler();
 
     ConnectionHandler(ConnectionHandler&&) noexcept;
@@ -51,6 +52,8 @@ struct ConnectionHandler {
     Dispatcher& getDispatcher();
 
     Epoll& getIOLoop();
+
+    Limits const& getLimits() const;
 private:
     struct Pimpl;
     std::unique_ptr<Pimpl> pimpl;
