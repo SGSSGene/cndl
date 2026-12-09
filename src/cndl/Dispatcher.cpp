@@ -2,17 +2,21 @@
 // SPDX-License-Identifier: MIT
 #include "Dispatcher.h"
 
+#include <algorithm>
 #include <condition_variable>
 #include <map>
 #include <mutex>
 #include <vector>
 #include <ranges>
+#include <utility>
 
 namespace cndl {
 
 namespace {
 // the route whose handler is running on this thread (so it may remove itself without waiting for itself)
 thread_local RouteBase* executing_route{nullptr};
+// the websocket route whose canOpen/onOpen is running on this thread
+thread_local WSRouteBase* executing_ws_route{nullptr};
 }
 
 struct Dispatcher::Pimpl {
@@ -26,6 +30,9 @@ struct Dispatcher::Pimpl {
 
     std::vector<WSRouteBase*> ws_routes;
     std::mutex ws_mutex;
+    // number of running canOpen/onOpen invocations per route; removeRoute waits until it drops to zero
+    std::map<WSRouteBase*, int> ws_in_flight;
+    std::condition_variable ws_cv;
 
     Pimpl(ErrorBodyGenerator generator)
       : error_body_generator{std::move(generator)}
@@ -116,13 +123,38 @@ Response Dispatcher::route(Request const& request) noexcept {
     return Response{404, pimpl->error_body_generator};
 }
 
-WSRouteBase& Dispatcher::routeWS(Request const& request) {
-    std::lock_guard lock{pimpl->ws_mutex};
-    for (auto* r : pimpl->ws_routes) {
-        auto accept = r->canOpen(request);
-        if (accept) {
-            return *r;
+void Dispatcher::routeWS(Request const& request, unique_func<void(WSRouteBase&)> on_accept) {
+    // the lock is only held while selecting a route, not while canOpen/onOpen run (they may add or remove routes)
+    std::unique_lock lock{pimpl->ws_mutex};
+    auto const candidates = pimpl->ws_routes;
+    for (auto* r : candidates) {
+        if (std::find(begin(pimpl->ws_routes), end(pimpl->ws_routes), r) == end(pimpl->ws_routes)) {
+            continue; // removed (and maybe destroyed) while the lock was released
         }
+        // keep the route registered (alive) while its canOpen and onOpen run
+        ++pimpl->ws_in_flight[r];
+        lock.unlock();
+        {
+            struct InFlightGuard {
+                Pimpl& pimpl;
+                WSRouteBase* route;
+                WSRouteBase* previous = std::exchange(executing_ws_route, route);
+                ~InFlightGuard() {
+                    executing_ws_route = previous;
+                    std::lock_guard lock{pimpl.ws_mutex};
+                    if (--pimpl.ws_in_flight[route] == 0) {
+                        pimpl.ws_in_flight.erase(route);
+                        pimpl.ws_cv.notify_all();
+                    }
+                }
+            } in_flight_guard{*pimpl, r};
+
+            if (r->canOpen(request)) {
+                on_accept(*r);
+                return;
+            }
+        }
+        lock.lock();
     }
     throw Error{404};
 }
@@ -151,9 +183,14 @@ void Dispatcher::addRoute(WSRouteBase& r) {
 }
 
 void Dispatcher::removeRoute(WSRouteBase& r) {
-    std::lock_guard lock{pimpl->ws_mutex};
+    std::unique_lock lock{pimpl->ws_mutex};
     auto& routes = pimpl->ws_routes;
     std::erase(routes, &r); // no-op if r was never added
+    // wait for a running canOpen/onOpen of this route, so the caller may destroy it afterwards
+    // (unless the route removes itself from within its own canOpen/onOpen)
+    if (executing_ws_route != &r) {
+        pimpl->ws_cv.wait(lock, [&] { return not pimpl->ws_in_flight.contains(&r); });
+    }
 }
 
 Dispatcher::ErrorBodyGenerator const& Dispatcher::getErrorBodyGenerator() const {

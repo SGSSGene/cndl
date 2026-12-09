@@ -19,7 +19,9 @@ struct Dispatcher {
     ~Dispatcher();
 
     Response route(Request const& request) noexcept;
-    WSRouteBase& routeWS(Request const& request);
+    // finds the first websocket route whose canOpen accepts the request and calls on_accept with it (throws Error 404
+    // if there is none). The route stays registered until on_accept returned: removeRoute waits for it
+    void routeWS(Request const& request, unique_func<void(WSRouteBase&)> on_accept);
 
     void addRoute(RouteBase& r);
     void removeRoute(RouteBase& r);

@@ -79,15 +79,20 @@ ProtocolHandler::ProtocolChange connection_upgrade(Request const& request, Conne
 
     auto ws = std::make_unique<Websocket>(&handler);
 
-    auto& route = handler.getDispatcher().routeWS(request);
-    handler.write(response.serialize());
-    ws->setHandler(route.getHandler()); // before onOpen, which may already send or close
-    try {
-        route.onOpen(request, *ws);
-    } catch (...) {
-        // the connection already speaks the websocket protocol (101 was sent): an HTTP error response would corrupt
-        // the stream. Close it as a websocket; close() calls onClose, after which the Websocket may be destroyed
-        ws->close(Websocket::CloseCode::unexpected_error, "internal error");
+    bool open_failed = false;
+    handler.getDispatcher().routeWS(request, [&](WSRouteBase& route) {
+        handler.write(response.serialize());
+        ws->setHandler(route.getHandler()); // before onOpen, which may already send or close
+        try {
+            route.onOpen(request, *ws);
+        } catch (...) {
+            // the connection already speaks the websocket protocol (101 was sent): an HTTP error response would corrupt
+            // the stream. Close it as a websocket; close() calls onClose, after which the Websocket may be destroyed
+            ws->close(Websocket::CloseCode::unexpected_error, "internal error");
+            open_failed = true;
+        }
+    });
+    if (open_failed) {
         return ProtocolHandler::ProtocolChange{nullptr};
     }
 
