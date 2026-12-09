@@ -63,7 +63,8 @@ struct Response {
     
     static std::string_view contentTypeLookup(std::string_view extension);
 
-    std::vector<std::byte> serialize() const;
+    // with_body=false for responses to HEAD requests: the header (incl. Content-Length) is the same, the body is not sent
+    std::vector<std::byte> serialize(bool with_body=true) const;
 };
 
 struct AsyncResponse {

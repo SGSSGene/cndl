@@ -55,12 +55,15 @@ Response Dispatcher::route(Request const& request) noexcept {
         if (not match) {
             continue;
         }
-        auto const& methods = r->getOptions().methods;
-        if (std::find(begin(methods), end(methods), request.header.method) == end(methods)) {
+        if (not r->acceptsMethod(request.header.method)) {
+            auto const& methods = r->getOptions().methods;
             for (auto const& m : methods) {
                 if (std::find(begin(allowed_methods), end(allowed_methods), m) == end(allowed_methods)) {
                     allowed_methods.push_back(m);
                 }
+            }
+            if (r->acceptsMethod("HEAD") and std::find(begin(allowed_methods), end(allowed_methods), "HEAD") == end(allowed_methods)) {
+                allowed_methods.push_back("HEAD");
             }
             continue;
         }

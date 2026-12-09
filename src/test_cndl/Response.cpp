@@ -7,8 +7,8 @@
 #include <string>
 
 namespace {
-std::string serialize(cndl::Response const& r) {
-    auto bytes = r.serialize();
+std::string serialize(cndl::Response const& r, bool with_body=true) {
+    auto bytes = r.serialize(with_body);
     return {reinterpret_cast<char const*>(bytes.data()), bytes.size()};
 }
 }
@@ -21,4 +21,14 @@ TEST_CASE("Content-Type only on responses that may have a body", "[Response]") {
     }
     cndl::Response ok{std::string_view{"hi"}};
     CHECK(serialize(ok).find("Content-Type: text/html; charset=utf-8\r\n") != std::string::npos);
+}
+
+TEST_CASE("a response without its body keeps the Content-Length", "[Response]") {
+    cndl::Response r{std::string_view{"hello"}};
+    auto full = serialize(r);
+    auto head = serialize(r, false);
+    CHECK(full.ends_with("\r\n\r\nhello"));
+    CHECK(head.ends_with("\r\n\r\n"));
+    CHECK(head.find("Content-Length: 5\r\n") != std::string::npos);
+    CHECK(full == head + "hello");
 }

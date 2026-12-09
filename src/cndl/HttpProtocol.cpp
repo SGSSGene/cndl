@@ -108,6 +108,7 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
 
     // std::cout << std::string_view(reinterpret_cast<char const*>(received.data()), received.size()) << std::endl;
     while (not protocol_change) {
+        bool head_request = false; // the response to a HEAD request has no body
         try {
             if (not header) {
                 // test if there is a header in the buffer
@@ -148,6 +149,7 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
 
                 Request::Header processed_header{std::move(*header)};
                 header.reset();
+                head_request = processed_header.method == "HEAD";
 
                 auto enctype = processed_header.fields.find("content-type");
                 if (enctype != processed_header.fields.end()) {
@@ -205,7 +207,7 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                         response.fields.erase("Connection");
                         response.fields.emplace("Connection", "close");
                     }
-                    connection_handler->write(response.serialize());
+                    connection_handler->write(response.serialize(not head_request));
 
                     if (con_close) {
                         protocol_change = nullptr; // this means no further data will be passes to this connection_handler
@@ -215,16 +217,16 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                 break;
             }
         } catch (Error const& err) {
-            connection_handler->write(Response(err, dispatcher.getErrorBodyGenerator()).serialize());
+            connection_handler->write(Response(err, dispatcher.getErrorBodyGenerator()).serialize(not head_request));
             if (err.code() >= 500) {
                 protocol_change = nullptr; // this means no further data will be passes to this connection_handler
             }
         } catch (std::runtime_error const&) {
             // do not leak internal error messages to the client
-            connection_handler->write(Response(Error{500, "internal server error"}, dispatcher.getErrorBodyGenerator()).serialize());
+            connection_handler->write(Response(Error{500, "internal server error"}, dispatcher.getErrorBodyGenerator()).serialize(not head_request));
             protocol_change = nullptr; // this means no further data will be passes to this connection_handler
         } catch (...) {
-            connection_handler->write(Response(Error{500, "uncaught error"}, dispatcher.getErrorBodyGenerator()).serialize());
+            connection_handler->write(Response(Error{500, "uncaught error"}, dispatcher.getErrorBodyGenerator()).serialize(not head_request));
             protocol_change = nullptr; // this means no further data will be passes to this connection_handler
         }
     }

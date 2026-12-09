@@ -100,3 +100,36 @@ TEST_CASE("a websocket route may remove itself while it is in use", "[Dispatcher
     dispatcher.routeWS(ws_request("/ws"), [&](cndl::WSRouteBase& r) { dispatcher.removeRoute(r); });
     CHECK_THROWS_AS(dispatcher.routeWS(ws_request("/ws"), [](cndl::WSRouteBase&) {}), cndl::Error);
 }
+
+TEST_CASE("HEAD is served by GET routes", "[Dispatcher]") {
+    cndl::Dispatcher dispatcher;
+    cndl::Route get{std::regex{"/get"}, [](cndl::Request const& r) -> cndl::OptResponse {
+        return cndl::Response{std::string_view{r.header.method}};
+    }};
+    cndl::Route post{std::regex{"/post"}, [](cndl::Request const&) -> cndl::OptResponse {
+        return cndl::Response{std::string_view{"posted"}};
+    }, {.methods={"POST"}}};
+    dispatcher.addRoute(get);
+    dispatcher.addRoute(post);
+
+    auto request = [](std::string method, std::string resource) {
+        cndl::Request r;
+        r.header.method   = std::move(method);
+        r.header.resource = std::move(resource);
+        return r;
+    };
+
+    auto head = dispatcher.route(request("HEAD", "/get"));
+    CHECK(head.status_code == 200);
+    REQUIRE(head.message_body);
+    CHECK(body(head) == "HEAD"); // the handler runs, the body is dropped when serializing
+
+    auto head_post = dispatcher.route(request("HEAD", "/post"));
+    CHECK(head_post.status_code == 405);
+
+    auto put = dispatcher.route(request("PUT", "/get"));
+    CHECK(put.status_code == 405);
+    auto allow = put.fields.find("Allow");
+    REQUIRE(allow != put.fields.end());
+    CHECK(allow->second == "GET, HEAD");
+}

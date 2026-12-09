@@ -244,7 +244,7 @@ void Response::setCookie(std::string_view name, std::string_view value, CookieAt
     fields.emplace("Set-Cookie", std::move(val));
 }
 
-std::vector<std::byte> Response::serialize() const {
+std::vector<std::byte> Response::serialize(bool with_body) const {
     using namespace std::string_view_literals;
 
     std::vector<std::byte> serialized;
@@ -303,7 +303,7 @@ std::vector<std::byte> Response::serialize() const {
     }
     append_str(serialized, "\r\n"sv);
 
-    if (message_body) {
+    if (message_body and with_body) {
         serialized.insert(serialized.end(), message_body->begin(), message_body->end());
     }
 

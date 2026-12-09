@@ -8,6 +8,7 @@
 #include "Request.h"
 #include "Response.h"
 
+#include <algorithm>
 #include <charconv>
 #include <optional>
 #include <regex>
@@ -49,6 +50,14 @@ struct RouteBase {
 
     Options const& getOptions() const {
         return m_options;
+    }
+
+    // HEAD is served by GET routes too (the body is dropped when the response is sent)
+    bool acceptsMethod(std::string_view method) const {
+        auto has = [&](std::string_view m) {
+            return std::find(begin(m_options.methods), end(m_options.methods), m) != end(m_options.methods);
+        };
+        return has(method) or (method == "HEAD" and has("GET"));
     }
 
 protected:
@@ -107,7 +116,7 @@ public:
     virtual ~Route() = default;
 
     OptResponse operator()(Request const& request, std::cmatch const& match) override {
-        if (std::find(begin(m_options.methods), end(m_options.methods), request.header.method) == std::end(m_options.methods)) {
+        if (not acceptsMethod(request.header.method)) {
             throw Error(405);
         }
         ParameterTuple args;
