@@ -708,3 +708,45 @@ TEST_CASE("back-pressure covers pipelined requests that are already received", "
     CHECK(server.big_requests == num_requests);
     CHECK(c.at_eof());
 }
+
+TEST_CASE("no messages are delivered after onClose", "[Server][Websocket]") {
+    struct CloseOnMessage : cndl::WebsocketHandler {
+        std::atomic<int> messages{0}, pings{0}, closes{0}, after_close{0};
+        void onOpen(cndl::Request const&, cndl::Websocket&) {}
+        void onMessage(cndl::Websocket& ws, AnyMessage) override {
+            after_close += closes;
+            ++messages;
+            ws.close(cndl::Websocket::CloseCode::normal, "done");
+        }
+        void onPing(cndl::Websocket& ws, BinMessage message) override {
+            after_close += closes;
+            ++pings;
+            WebsocketHandler::onPing(ws, message);
+        }
+        void onClose(cndl::Websocket&) override { ++closes; }
+    };
+    CloseOnMessage handler; // outlives the server
+    auto server = std::make_unique<TestServer>();
+    cndl::WSRoute<CloseOnMessage> route{std::regex{"/closing"}, handler};
+    server->server.getDispatcher().addRoute(route);
+    Client c{server->port};
+    c.send(upgrade_request(ws_key, "/closing"));
+    auto r = c.read_response();
+    REQUIRE(r);
+    REQUIRE(r->status == 101);
+
+    // all in one read: the first message closes the websocket, the rest must be dropped
+    c.send(frame(op_text, "first") + frame(op_text, "second") + frame(op_ping, "ping") + frame(op_bin, "third"));
+    auto close = read_frame(c);
+    REQUIRE(close);
+    CHECK(close->opcode == op_close);
+    c.send(frame(op_close, close_payload(1000)));
+    CHECK(c.at_eof());
+    // the server still parses the rest of the read after it sent its close frame: stop it before checking
+    server->server.getDispatcher().removeRoute(route);
+    server.reset();
+    CHECK(handler.messages == 1);
+    CHECK(handler.pings == 0);
+    CHECK(handler.closes == 1);
+    CHECK(handler.after_close == 0);
+}

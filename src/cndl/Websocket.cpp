@@ -143,6 +143,12 @@ Websocket::ConsumeResult Websocket::parseFrames(ByteView bv, std::size_t& consum
         bv = bv.substr(payload_len);
         consumed += cur_consumed + payload_len;
 
+        if (closed and opcode != OpCode::close) {
+            // closed (onClose was already called, e.g. by close() in onMessage): only the peer's close frame still
+            // matters, everything else is dropped
+            continue;
+        }
+
         // unmask the payload
         ByteBuf unmasked{payload.size()};
         for (std::size_t i{0}; i < payload.size(); ++i) {
