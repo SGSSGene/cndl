@@ -61,9 +61,9 @@ OptResponse StaticFileHandler::operator()(Request const& request, std::string co
     response.setContentTypeFromExtension(std::filesystem::path{resource}.extension().native());
 
     if (auto it = request.header.fields.find("if-modified-since"); it != request.header.fields.end()) {
+        // an invalid date is ignored (RFC 9110, 13.1.3)
         auto req_tm = parsedatestr(it->second);
-        time_t req_time = timegm(&req_tm); // the parsed date is in GMT, not local time
-        if (req_time >= statbuf.st_mtim.tv_sec) {
+        if (req_tm and timegm(&*req_tm) >= statbuf.st_mtim.tv_sec) { // the parsed date is in GMT, not local time
             response.status_code = 304;
             return response;
         }
