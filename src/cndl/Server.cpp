@@ -75,7 +75,7 @@ struct Server::Pimpl {
                     client->setFlags(O_NONBLOCK);
 
                     int fd = *client;
-                    m_epoll.addFD(fd, ConnectionHandler{std::move(*client), m_epoll, dispatcher}, EPOLLIN|EPOLLHUP|EPOLLRDHUP|EPOLLONESHOT, "cndl::io");
+                    m_epoll.addFD(fd, ConnectionHandler{std::move(*client), m_epoll, dispatcher}, EPOLLIN|EPOLLHUP|EPOLLONESHOT, "cndl::io");
                 } catch (std::exception const&) {
                     // e.g. no fd left for the connection's timer: drop this connection (its socket is closed when
                     // the client/handler goes out of scope), but never leave the listening socket disarmed

@@ -100,9 +100,14 @@ struct ConnectionHandler::Pimpl {
     // that pipelines requests but never reads; reading resumes once the output has drained below it
     static constexpr std::size_t max_queued_output = 1024 * 1024;
 
+    // set once no more input is read: the peer shut down its sending side (EOF), or there is no protocol to pass
+    // data to anymore. Then EPOLLIN is not armed, it would report the EOF over and over while output is flushed
+    std::atomic<bool> input_done{false};
+
     int armFlags(bool want_out) const {
-        int flags = EPOLLHUP|EPOLLRDHUP|EPOLLONESHOT;
-        if (outBufferSize < max_queued_output) {
+        // no EPOLLRDHUP: a peer that only shut down its sending side still gets its responses, see the EOF handling
+        int flags = EPOLLHUP|EPOLLONESHOT;
+        if (not input_done and outBufferSize < max_queued_output) {
             flags |= EPOLLIN;
         }
         if (want_out) {
@@ -177,7 +182,8 @@ struct ConnectionHandler::Pimpl {
     }
 
     void operator()(int flags) {
-        if (flags & (EPOLLERR|EPOLLHUP|EPOLLRDHUP)) {
+        if (flags & (EPOLLERR|EPOLLHUP)) {
+            // broken or fully closed: nothing can be sent anymore
             if (protocol) {
                 protocol->onPeerClose();
             }
@@ -185,6 +191,7 @@ struct ConnectionHandler::Pimpl {
             return;
         }
         bool want_out = false;
+        bool eof = false;
 
         if ((flags & EPOLLIN) and protocol and outBufferSize < max_queued_output) {
             // limit how much is read per event; the remainder is picked up when epoll fires again
@@ -201,6 +208,7 @@ struct ConnectionHandler::Pimpl {
                 if (r <= 0) {
                     // would block, error or EOF; errors and hang ups are reported by epoll
                     in_buf.resize(head);
+                    eof = r == 0;
                     break;
                 }
                 in_buf.resize(head+r);
@@ -226,6 +234,15 @@ struct ConnectionHandler::Pimpl {
                 if (protocol) {
                     stopIdleGuard(); // upgraded (websocket): no http timeouts anymore
                 }
+            }
+            if (eof and protocol) {
+                // the peer shut down its sending side (e.g. shutdown(SHUT_WR) after its request): everything it sent
+                // was handled above, the connection closes once the responses are flushed
+                protocol->onPeerClose();
+                protocol = nullptr;
+            }
+            if (not protocol) {
+                input_done = true;
             }
         }
 
