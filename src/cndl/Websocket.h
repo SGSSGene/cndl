@@ -96,6 +96,7 @@ struct Websocket : ProtocolHandler {
     void setAutoPing(std::chrono::milliseconds ping_interval, std::chrono::milliseconds timeout);
 private:
     void writeFrame(BinMessage message, OpCode opcode, bool fin, AfterSentCB on_after_sent);
+    void sendClose(BinMessage payload); // the close frame, if not closed yet
     ConsumeResult parseFrames(ByteView received, std::size_t& consumed);
     void notifyClose() noexcept; // calls handler->onClose, exceptions are swallowed
 

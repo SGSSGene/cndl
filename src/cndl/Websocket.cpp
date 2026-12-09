@@ -12,6 +12,8 @@ namespace cndl {
 
 namespace {
 constexpr std::uint64_t max_message_size = 16 * 1024 * 1024; // max size of a (reassembled) message
+// how long to wait for the peer to close the connection after the close frame was sent
+constexpr auto close_grace = std::chrono::milliseconds{5000};
 
 // text messages must be valid UTF-8 (RFC 6455, 8.1): no overlong encodings, surrogates or code points > U+10FFFF
 bool is_valid_utf8(std::basic_string_view<std::byte> s) {
@@ -186,7 +188,24 @@ Websocket::ConsumeResult Websocket::parseFrames(ByteView bv, std::size_t& consum
             } else if (opcode ==  OpCode::binary) {
                     handler->onMessage(*this, BinMessage{unmasked.data(), unmasked.size()});
             } else if (opcode ==  OpCode::close) {
-                    close(CloseCode::normal, "thx goodbye");
+                // validate the close payload (RFC 6455, 5.5.1 and 7.4) and echo the peer's status code
+                if (unmasked.empty()) {
+                    sendClose({});
+                } else if (unmasked.size() == 1) {
+                    close(CloseCode::protocol_error, "invalid close payload");
+                } else {
+                    auto code = static_cast<std::uint16_t>(std::to_integer<int>(unmasked[0]) << 8 | std::to_integer<int>(unmasked[1]));
+                    // codes that may be sent: 1000-1003 and 1007-1014 (1004-1006 and 1015 are reserved), 3000-4999
+                    bool valid_code = (code >= 1000 and code <= 1003) or (code >= 1007 and code <= 1014)
+                                      or (code >= 3000 and code <= 4999);
+                    if (not valid_code) {
+                        close(CloseCode::protocol_error, "invalid close code");
+                    } else if (not is_valid_utf8({unmasked.data() + 2, unmasked.size() - 2})) {
+                        close(CloseCode::invalid_data, "invalid utf-8 in close reason");
+                    } else {
+                        sendClose({unmasked.data(), 2});
+                    }
+                }
                 return Websocket::ConsumeResult{consumed, ProtocolChange{nullptr}};
             } else if (opcode ==  OpCode::ping) {
                 handler->onPing(*this, BinMessage{unmasked.data(), unmasked.size()});
@@ -329,6 +348,15 @@ void Websocket::close(CloseCode code,AnyMessage reason) {
             return BinMessage{reinterpret_cast<std::byte const*>(msg.data()), msg.size()};
     }}, reason);
 
+    std::vector<std::byte> payload;
+    payload.reserve(bm.size() + 2);
+    payload.emplace_back(std::byte((static_cast<uint16_t>(code) >> 8) & 0xff));
+    payload.emplace_back(std::byte((static_cast<uint16_t>(code) >> 0) & 0xff));
+    std::copy(begin(bm), end(bm), std::back_inserter(payload));
+    sendClose({payload.data(), payload.size()});
+}
+
+void Websocket::sendClose(BinMessage payload) {
     ApiCall call{*this}; // the Websocket is not destroyed before the close frame is queued (see ~Websocket)
     if (closed.exchange(true)) {
         return; // already closed, onClose was already called
@@ -336,15 +364,12 @@ void Websocket::close(CloseCode code,AnyMessage reason) {
     // the auto ping is stopped by ~Websocket: it may not be waited for here, a timer callback may be calling close()
     // (its pings are not sent anymore, send() refuses after close)
 
-    std::vector<std::byte> payload;
-    payload.reserve(bm.size() + 2);
-    payload.emplace_back(std::byte((static_cast<uint16_t>(code) >> 8) & 0xff));
-    payload.emplace_back(std::byte((static_cast<uint16_t>(code) >> 0) & 0xff));
-    std::copy(begin(bm), end(bm), std::back_inserter(payload));
     notifyClose();
-    // shutdown instead of close: this may run on any thread, the connection closes itself on its IO thread
-    writeFrame({payload.data(), payload.size()}, OpCode::close, true, [ch=connection_handler]{
-        ch->shutdown();
+    // shutdown instead of close: this may run on any thread, the connection closes itself on its IO thread. Only the
+    // sending side is shut down, so the peer can still answer with its close frame (RFC 6455, 7.1.1); if it does not
+    // close the connection, it is closed after a grace period
+    writeFrame(payload, OpCode::close, true, [ch=connection_handler]{
+        ch->shutdown(close_grace);
     });
 }
 

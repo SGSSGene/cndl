@@ -46,14 +46,22 @@ bool flush_job(ConnectionHandler::TransmitJob &job, ConnectionHandler::ClientSoc
 
 // closes http connections that make no progress: idle keep-alive connections and clients that send their
 // request too slowly (slowloris). Shared with the timer's epoll callback, so it outlives the connection if needed
+// Also used as the grace period after a shutdown (max ticks of 1: closed at the first tick).
 struct IdleGuard {
-    static constexpr auto tick = std::chrono::seconds{30};
-    static constexpr int max_idle_ticks          = 2;  // closed after 60-90s without any traffic
-    static constexpr int max_ticks_without_reply = 10; // or after 5-5.5min without sending anything back (slow requests)
+    IdleGuard(std::chrono::nanoseconds tick, int i_max_idle_ticks, int i_max_ticks_without_reply, bool i_grace_period)
+      : max_idle_ticks{i_max_idle_ticks}
+      , max_ticks_without_reply{i_max_ticks_without_reply}
+      , grace_period{i_grace_period}
+      , timer{tick}
+    {}
+
+    int const max_idle_ticks;          // closed after this many ticks without any traffic
+    int const max_ticks_without_reply; // or after this many ticks without sending anything back (slow requests)
+    bool const grace_period;           // started by shutdown(), not an http timeout
 
     std::mutex mutex;
     int fd{-1}; // the connection's socket; -1 once the connection is closing (its fd number may be reused)
-    simplyfile::Timer timer{tick};
+    simplyfile::Timer timer;
     simplyfile::Epoll* epoll{nullptr};
     std::atomic<bool> received{false}; // since the last tick
     std::atomic<bool> sent{false};     // since the last tick
@@ -125,7 +133,12 @@ struct ConnectionHandler::Pimpl {
       , dispatcher{i_dispatcher}
       , protocol{std::make_unique<HttpProtocol>(i_handler)}
     {
-        auto guard = std::make_shared<IdleGuard>();
+        // http: closed after 60-90s without any traffic, or after 5-5.5min without sending anything back
+        startIdleGuard(std::chrono::seconds{30}, 2, 10, false);
+    }
+
+    void startIdleGuard(std::chrono::nanoseconds tick, int max_idle_ticks, int max_ticks_without_reply, bool grace_period) {
+        auto guard = std::make_shared<IdleGuard>(tick, max_idle_ticks, max_ticks_without_reply, grace_period);
         guard->fd = con;
         guard->epoll = &epoll;
         epoll.addFD(guard->timer, [guard](int) { guard->onTick(); }, EPOLLIN|EPOLLET, "cndl::idle");
@@ -141,7 +154,19 @@ struct ConnectionHandler::Pimpl {
     }
 
     void stopIdleGuard() {
-        if (auto guard = idle_guard.exchange(nullptr)) {
+        retireIdleGuard(idle_guard.exchange(nullptr));
+    }
+
+    // on upgrade: the http timeouts end, but a grace period started by shutdown() (e.g. close() in onOpen) stays
+    void stopHttpIdleGuard() {
+        auto guard = idle_guard.load();
+        if (guard and not guard->grace_period and idle_guard.compare_exchange_strong(guard, nullptr)) {
+            retireIdleGuard(std::move(guard));
+        }
+    }
+
+    void retireIdleGuard(std::shared_ptr<IdleGuard> guard) {
+        if (guard) {
             {
                 std::lock_guard lock{guard->mutex};
                 guard->fd = -1;
@@ -232,7 +257,7 @@ struct ConnectionHandler::Pimpl {
             if (prot_change) {
                 protocol = std::move(*prot_change);
                 if (protocol) {
-                    stopIdleGuard(); // upgraded (websocket): no http timeouts anymore
+                    stopHttpIdleGuard(); // upgraded (websocket): no http timeouts anymore
                 }
             }
             if (eof and protocol) {
@@ -300,21 +325,31 @@ struct ConnectionHandler::Pimpl {
     }
 
     void close(bool blocking) {
-        stopIdleGuard();
         // removing the connection from epoll may destroy this object (when not called from within the
         // connection's own epoll callback, e.g. from a timer): keep the socket in a local until it is closed
         auto socket = [&] {
             std::lock_guard lock{transmit_job_mutex}; // write() and shutdown() use con under this lock
             return std::move(con);
         }();
+        // after con is gone: shutdown() can not start a new guard anymore (it does so under the transmit lock)
+        stopIdleGuard();
         epoll.rmFD(socket, blocking);
         socket.close();
     }
 
-    void shutdown() {
+    void shutdown(std::chrono::milliseconds grace) {
         std::lock_guard lock{transmit_job_mutex};
-        if (con.valid()) {
-            ::shutdown(con, SHUT_RDWR);
+        if (not con.valid()) {
+            return;
+        }
+        // only the sending side: the peer can still answer (e.g. with its close frame), which is read as usual. The
+        // connection closes when the peer closes too, or when the guard shuts the socket down at its first tick
+        ::shutdown(con, SHUT_WR);
+        stopIdleGuard();
+        try {
+            startIdleGuard(grace, 1, 1, true);
+        } catch (...) {
+            ::shutdown(con, SHUT_RDWR); // no timer (e.g. out of fds): do not wait for the peer
         }
     }
 
@@ -339,8 +374,8 @@ void ConnectionHandler::close(bool blocking) {
     pimpl->close(blocking);
 }
 
-void ConnectionHandler::shutdown() {
-    pimpl->shutdown();
+void ConnectionHandler::shutdown(std::chrono::milliseconds grace) {
+    pimpl->shutdown(grace);
 }
 size_t ConnectionHandler::getOutBufferSize() const {
     return pimpl->getOutBufferSize();

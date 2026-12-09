@@ -7,6 +7,7 @@
 #include <simplyfile/Epoll.h>
 #include <simplyfile/socket/Socket.h>
 
+#include <chrono>
 #include <cstddef>
 #include <memory>
 #include <string_view>
@@ -40,9 +41,10 @@ struct ConnectionHandler {
 
     void close(bool blocking); // closes the underlying socket and removes it from the IO loop
 
-    // shuts the socket down; the connection then closes itself from its own IO callback. Unlike close() it is
-    // safe from any thread, and never destroys the connection synchronously
-    void shutdown();
+    // shuts the sending side of the socket down; the connection then closes itself from its own IO callback, once the
+    // peer closes as well or after grace. Unlike close() it is safe from any thread, and never destroys the connection
+    // synchronously
+    void shutdown(std::chrono::milliseconds grace);
 
     size_t getOutBufferSize() const;
 
