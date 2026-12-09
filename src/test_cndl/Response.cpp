@@ -32,3 +32,18 @@ TEST_CASE("a response without its body keeps the Content-Length", "[Response]") 
     CHECK(head.find("Content-Length: 5\r\n") != std::string::npos);
     CHECK(full == head + "hello");
 }
+
+TEST_CASE("header names are case-insensitive", "[Response]") {
+    cndl::Response r{std::string_view{"{}"}};
+    r.fields.emplace("content-length", "2");
+    r.fields.emplace("connection", "keep-alive");
+    r.fields.erase("Connection");
+    r.fields.erase("CONTENT-TYPE");
+
+    auto s = serialize(r);
+    CHECK(s.find("content-length: 2\r\n") != std::string::npos);
+    CHECK(s.find("Content-Length") == std::string::npos); // no second, generated Content-Length
+    CHECK(s.find("onnection") == std::string::npos);
+    CHECK(s.find("ontent-Type") == std::string::npos);
+    CHECK(r.fields.contains("CONTENT-LENGTH"));
+}

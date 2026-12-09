@@ -5,18 +5,32 @@
 #include "Error.h"
 #include "unique_function.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <functional>
 #include <map>
 #include <optional>
 #include <span>
+#include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
 #include <time.h>
 
 namespace cndl {
+
+// header field names are case-insensitive (RFC 9110, 5.1); ASCII only, independent of the locale
+struct CaseInsensitiveLess {
+    using is_transparent = void;
+    bool operator()(std::string_view l, std::string_view r) const noexcept {
+        auto lower = [](unsigned char c) { return (c >= 'A' and c <= 'Z') ? c + ('a' - 'A') : c; };
+        return std::lexicographical_compare(begin(l), end(l), begin(r), end(r), [&](unsigned char a, unsigned char b) {
+            return lower(a) < lower(b);
+        });
+    }
+};
 
 struct CookieAttributes {
     std::variant<std::monostate, struct tm, std::chrono::seconds> lifetime{std::monostate{}};
@@ -35,7 +49,8 @@ struct Response {
     std::string version {"HTTP/1.1"};
     int status_code {200};
     std::string reason_phrase {""}; // if empty, will be auto filled
-    std::multimap<std::string, std::string> fields{{"Content-Type", "text/html; charset=utf-8"}};
+    using FieldMap = std::multimap<std::string, std::string, CaseInsensitiveLess>;
+    FieldMap fields{{"Content-Type", "text/html; charset=utf-8"}};
 
     std::optional<MessageBody> message_body;
 
