@@ -268,13 +268,14 @@ void Websocket::stopAutoPing() {
         return;
     }
     auto state = std::move(auto_ping);
-    {
-        // waits for a running timer callback (which holds the mutex while using owner) to finish
-        std::lock_guard lock{state->mutex};
-        state->owner = nullptr;
-    }
-    state->loop->rmFD(state->ping_timer, false);
-    state->loop->rmFD(state->timeout_timer, false);
+    // waits for a running timer callback (which holds the mutex while using owner) to finish
+    std::lock_guard lock{state->mutex};
+    state->owner = nullptr;
+    // the timers are not removed from the IO loop here: this also runs while the loop is destroyed (it destroys the
+    // remaining connections), and must not use it then. Instead both timers fire right away and remove themselves
+    // from within their callbacks; if the loop is destroyed first, it simply drops them
+    state->ping_timer.reset(std::chrono::nanoseconds{0}, true);
+    state->timeout_timer.reset(std::chrono::nanoseconds{0}, true);
 }
 
 void Websocket::send(BinMessage message, OpCode opcode, bool fin, AfterSentCB on_after_sent) {
@@ -385,15 +386,18 @@ void Websocket::setAutoPing(std::chrono::milliseconds ping_interval, std::chrono
 
     loop.addFD(state->timeout_timer, [state](int){
         std::lock_guard lock{state->mutex};
-        if (state->owner) {
-            state->owner->close(CloseCode::normal, "ping timeout");
+        if (not state->owner) {
+            state->loop->rmFD(state->timeout_timer, false); // auto ping was stopped, see stopAutoPing
+            return;
         }
+        state->owner->close(CloseCode::normal, "ping timeout");
     }, EPOLLIN|EPOLLET);
 
     loop.addFD(state->ping_timer, [state, timeout](int){
         std::lock_guard lock{state->mutex};
         state->ping_timer.getElapsed(); // clear the ping timer
         if (not state->owner) {
+            state->loop->rmFD(state->ping_timer, false); // auto ping was stopped, see stopAutoPing
             return;
         }
         // the ping might be sent after the Websocket is gone, so only hold a weak reference

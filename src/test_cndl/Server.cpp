@@ -19,6 +19,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <iterator>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -48,8 +50,13 @@ struct EchoHandler : cndl::WebsocketHandler {
     void onClose(cndl::Websocket&) override { ++closes; }
 };
 
+struct AutoPingHandler : EchoHandler {
+    void onOpen(cndl::Request const&, cndl::Websocket& ws) { ws.setAutoPing(std::chrono::seconds{10}, std::chrono::seconds{10}); }
+};
+
 struct TestServer {
     EchoHandler echo; // outlives the epoll, which destroys the remaining connections
+    AutoPingHandler auto_ping;
     simplyfile::Epoll epoll;
     cndl::Server server{epoll};
     // GET /<word> answers "<word>", POST /<word> answers "<word>:<body>"
@@ -60,6 +67,7 @@ struct TestServer {
         return cndl::Response{std::string_view{word}};
     }, {.methods={"GET", "POST"}}};
     cndl::WSRoute<EchoHandler> ws_route{std::regex{"/ws"}, echo};
+    cndl::WSRoute<AutoPingHandler> auto_ping_route{std::regex{"/autoping"}, auto_ping};
     int port{free_port()};
     std::atomic<bool> stop{false};
     std::thread loop;
@@ -71,6 +79,7 @@ struct TestServer {
         }
         server.getDispatcher().addRoute(route);
         server.getDispatcher().addRoute(ws_route);
+        server.getDispatcher().addRoute(auto_ping_route);
         loop = std::thread{[this] {
             while (not stop) {
                 epoll.work(4, 20);
@@ -82,6 +91,7 @@ struct TestServer {
         loop.join();
         server.getDispatcher().removeRoute(route);
         server.getDispatcher().removeRoute(ws_route);
+        server.getDispatcher().removeRoute(auto_ping_route);
     }
 };
 
@@ -186,8 +196,8 @@ std::string get(std::string_view path, std::string_view extra_headers = "") {
 constexpr auto ws_key    = "dGhlIHNhbXBsZSBub25jZQ=="; // the example from RFC 6455, 1.3
 constexpr auto ws_accept = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
 
-std::string upgrade_request(std::string_view key = ws_key) {
-    return "GET /ws HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+std::string upgrade_request(std::string_view key = ws_key, std::string_view path = "/ws") {
+    return "GET "s + std::string{path} + " HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
            "Sec-WebSocket-Key: "s + std::string{key} + "\r\nSec-WebSocket-Version: 13\r\n\r\n";
 }
 
@@ -559,4 +569,45 @@ TEST_CASE("invalid limits are refused", "[Server]") {
     limits.idle_timeout = std::chrono::milliseconds{0};
     CHECK_THROWS_AS(server.setLimits(limits), std::invalid_argument);
     CHECK(server.getLimits().idle_timeout == cndl::Limits{}.idle_timeout);
+}
+
+TEST_CASE("destroying the server with open websockets", "[Server][Websocket]") {
+    // the epoll destroys the remaining connections; a websocket with auto ping must not use the dying epoll
+    auto server = std::make_unique<TestServer>();
+    Client c{server->port};
+    c.send(upgrade_request(ws_key, "/autoping"));
+    auto r = c.read_response();
+    REQUIRE(r);
+    REQUIRE(r->status == 101);
+    c.send(frame(op_text, "x")); // make sure the upgrade (and onOpen) is complete
+    REQUIRE(read_frame(c));
+    auto& closes = server->auto_ping.closes;
+    CHECK(closes == 0);
+    server.reset();
+    SUCCEED("no crash");
+}
+
+TEST_CASE("auto ping can be stopped and the websocket closed", "[Server][Websocket]") {
+    auto open_fds = [] {
+        return std::distance(std::filesystem::directory_iterator{"/proc/self/fd"}, std::filesystem::directory_iterator{});
+    };
+    TestServer server;
+    auto fds_before = open_fds();
+    for (int i{0}; i < 20; ++i) {
+        Client c{server.port};
+        c.send(upgrade_request(ws_key, "/autoping"));
+        auto r = c.read_response();
+        REQUIRE(r);
+        REQUIRE(r->status == 101);
+        c.send(frame(op_close, close_payload(1000)));
+        auto close = read_frame(c);
+        REQUIRE(close);
+        CHECK(close->opcode == op_close);
+        CHECK(c.at_eof());
+    }
+    // the stopped ping timers remove themselves from the IO loop (and are closed) shortly after
+    for (int i{0}; i < 50 and open_fds() > fds_before; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{20});
+    }
+    CHECK(open_fds() <= fds_before);
 }
