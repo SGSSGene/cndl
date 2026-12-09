@@ -235,6 +235,10 @@ void Websocket::onPeerClose() {
 }
 
 void Websocket::notifyClose() noexcept {
+    if (not handler) {
+        // destroyed before a handler was set, e.g. the upgrade was refused (no route matched, canOpen returned false)
+        return;
+    }
     try {
         handler->onClose(*this);
     } catch (...) {
