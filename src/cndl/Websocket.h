@@ -11,6 +11,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <memory>
 #include <mutex>
 #include <string_view>
 #include <variant>
@@ -72,6 +73,13 @@ struct Websocket : ProtocolHandler {
 
     void setHandler(WebsocketHandler* new_handler) {
         handler = new_handler;
+        handler_owner.reset();
+    }
+    // the Websocket keeps the handler alive until it is destroyed (handler callbacks may come in until then, e.g.
+    // for data received after close()); call it from onOpen, before the Websocket is used from other threads
+    void setHandler(std::shared_ptr<WebsocketHandler> new_handler) {
+        handler = new_handler.get();
+        handler_owner = std::move(new_handler);
     }
     WebsocketHandler* getHandler() {
         return handler;
@@ -104,6 +112,7 @@ private:
         Websocket& ws;
     };
     WebsocketHandler* handler{nullptr};
+    std::shared_ptr<WebsocketHandler> handler_owner; // optional, see setHandler
     std::vector<std::byte> frag_buffer;
     OpCode cur_opcode{};
     bool in_fragmented_message{false}; // a text/binary frame without FIN was received, continuations follow
