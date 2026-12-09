@@ -24,8 +24,10 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 using namespace std::string_literals;
 
@@ -70,9 +72,9 @@ struct TestServer {
     cndl::WSRoute<AutoPingHandler> auto_ping_route{std::regex{"/autoping"}, auto_ping};
     int port{free_port()};
     std::atomic<bool> stop{false};
-    std::thread loop;
+    std::vector<std::thread> loops;
 
-    explicit TestServer(cndl::Limits const& limits = {}) {
+    explicit TestServer(cndl::Limits const& limits = {}, int io_threads = 1) {
         server.setLimits(limits);
         for (auto const& host : simplyfile::getHosts("127.0.0.1", std::to_string(port))) {
             server.listen(host);
@@ -80,15 +82,19 @@ struct TestServer {
         server.getDispatcher().addRoute(route);
         server.getDispatcher().addRoute(ws_route);
         server.getDispatcher().addRoute(auto_ping_route);
-        loop = std::thread{[this] {
-            while (not stop) {
-                epoll.work(4, 20);
-            }
-        }};
+        for (int i{0}; i < io_threads; ++i) {
+            loops.emplace_back([this] {
+                while (not stop) {
+                    epoll.work(4, 20);
+                }
+            });
+        }
     }
     ~TestServer() {
         stop = true;
-        loop.join();
+        for (auto& loop : loops) {
+            loop.join();
+        }
         server.getDispatcher().removeRoute(route);
         server.getDispatcher().removeRoute(ws_route);
         server.getDispatcher().removeRoute(auto_ping_route);
@@ -105,22 +111,31 @@ struct Client {
     int fd{-1};
     std::string buffer; // received, not yet consumed
 
-    explicit Client(int port) {
+    explicit Client(int port, int receive_buffer = 0) {
         fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (receive_buffer > 0) { // a small receive buffer makes the server queue its output sooner
+            ::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &receive_buffer, sizeof(receive_buffer));
+        }
         timeval tv{5, 0}; // never hang a test
         ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         sockaddr_in addr{};
         addr.sin_family      = AF_INET;
         addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         addr.sin_port        = htons(port);
-        REQUIRE(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+        // throws instead of REQUIRE: Client is also used from other threads, Catch2 assertions are not thread safe
+        if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+            ::close(fd);
+            throw std::runtime_error{"connect failed"};
+        }
     }
     ~Client() { ::close(fd); }
 
     void send(std::string_view data) {
         while (not data.empty()) {
             auto w = ::send(fd, data.data(), data.size(), MSG_NOSIGNAL);
-            REQUIRE(w > 0);
+            if (w <= 0) {
+                throw std::runtime_error{"send failed"};
+            }
             data.remove_prefix(w);
         }
     }
@@ -610,4 +625,51 @@ TEST_CASE("auto ping can be stopped and the websocket closed", "[Server][Websock
         std::this_thread::sleep_for(std::chrono::milliseconds{20});
     }
     CHECK(open_fds() <= fds_before);
+}
+
+TEST_CASE("several IO threads", "[Server][Websocket]") {
+    // the callbacks of one connection must not run concurrently, even when output is queued (which arms EPOLLOUT
+    // while the connection's callback is still running) and several threads wait for events
+    TestServer server{{}, 4};
+    std::vector<std::thread> clients;
+    std::atomic<int> echoed{0};
+    constexpr int num_clients  = 6;
+    constexpr int num_messages = 2000;
+    for (int ci{0}; ci < num_clients; ++ci) {
+        clients.emplace_back([&, ci] {
+          try {
+            Client c{server.port, 16 * 1024};
+            c.send(upgrade_request());
+            auto r = c.read_response();
+            if (not r or r->status != 101) {
+                return;
+            }
+            auto message = [&](int i) { return std::string(2 * 1024, static_cast<char>('a' + (ci + i) % 26)); };
+            std::thread writer{[&] {
+                try {
+                    for (int i{0}; i < num_messages; ++i) {
+                        c.send(frame(op_bin, message(i)));
+                    }
+                } catch (...) {
+                }
+            }};
+            // start reading late, so the server's output is queued (EPOLLOUT) while it still handles input
+            std::this_thread::sleep_for(std::chrono::milliseconds{100});
+            for (int i{0}; i < num_messages; ++i) {
+                auto echo = read_frame(c);
+                if (not echo or echo->payload != message(i)) {
+                    break;
+                }
+                ++echoed;
+            }
+            writer.join();
+          } catch (...) {
+            // counted as missing echoes below
+          }
+        });
+    }
+    for (auto& t : clients) {
+        t.join();
+    }
+    CHECK(echoed == num_clients * num_messages);
 }

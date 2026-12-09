@@ -11,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <mutex>
+#include <utility>
 #include <sys/epoll.h>
 #include <sys/socket.h>
 
@@ -212,7 +213,47 @@ struct ConnectionHandler::Pimpl {
         }
     }
 
+    // The callbacks of one connection must never run concurrently. But the connection is re-armed while its callback
+    // runs: by write() (EPOLLOUT for queued output, also from other threads) and at the end of handleEvent. Then epoll
+    // may deliver the next event to another IO thread before the running callback has returned. That thread only
+    // records the event, and the running callback handles it before it returns.
+    std::mutex event_mutex;
+    bool handling_events{false}; // guarded by event_mutex
+    int pending_events{0};       // guarded by event_mutex
+
     void operator()(int flags) {
+        {
+            std::lock_guard lock{event_mutex};
+            if (handling_events) {
+                pending_events |= flags;
+                return;
+            }
+            handling_events = true;
+        }
+        auto finish = [&] {
+            handling_events = false;
+            pending_events  = 0;
+        };
+        try {
+            while (true) {
+                if (con.valid()) {
+                    handleEvent(flags);
+                }
+                std::lock_guard lock{event_mutex};
+                if (pending_events == 0 or not con.valid()) {
+                    finish();
+                    return;
+                }
+                flags = std::exchange(pending_events, 0);
+            }
+        } catch (...) {
+            std::lock_guard lock{event_mutex};
+            finish();
+            throw;
+        }
+    }
+
+    void handleEvent(int flags) {
         if (flags & (EPOLLERR|EPOLLHUP)) {
             // broken or fully closed: nothing can be sent anymore
             if (protocol) {
