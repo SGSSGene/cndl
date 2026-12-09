@@ -39,7 +39,7 @@ struct Dispatcher::Pimpl {
     {}
 };
 
-Response Dispatcher::route(Request const& request) noexcept {
+Response Dispatcher::route(Request const& request) {
     // only held while selecting a route, not while its handler runs
     std::unique_lock lock{pimpl->routes_mutex};
     struct URLMatchInfo {

@@ -133,3 +133,12 @@ TEST_CASE("HEAD is served by GET routes", "[Dispatcher]") {
     REQUIRE(allow != put.fields.end());
     CHECK(allow->second == "GET, HEAD");
 }
+
+TEST_CASE("exceptions while routing do not terminate", "[Dispatcher]") {
+    // the error body generator is user code and may throw, e.g. for the 404 built outside a route handler
+    cndl::Dispatcher dispatcher{[](int, std::string_view) -> std::string { throw std::runtime_error{"generator failed"}; }};
+    cndl::Request request;
+    request.header.method   = "GET";
+    request.header.resource = "/unknown";
+    CHECK_THROWS_AS(dispatcher.route(request), std::runtime_error); // the caller answers with a 500
+}
