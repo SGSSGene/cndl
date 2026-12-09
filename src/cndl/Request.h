@@ -45,7 +45,9 @@ struct Request {
 using KV_Pair = std::pair<std::string, std::string>;
 using FieldVal  = std::variant<std::string, KV_Pair>;
 
-std::vector<FieldVal> extractFieldVals(std::string_view str, std::string_view delimiter=";,");
+// splits str at the delimiters into values and key=value pairs. With quoted_strings, delimiters (and '=') inside a
+// quoted-string are not split at, and the quoted-string is unescaped (RFC 9110, 5.6.4)
+std::vector<FieldVal> extractFieldVals(std::string_view str, std::string_view delimiter=";,", bool quoted_strings=true);
 
 std::string url_unescape(std::string_view str);
 Request::Header::FieldMap parse_fields(std::string_view fields);

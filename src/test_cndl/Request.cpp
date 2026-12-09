@@ -43,6 +43,29 @@ TEST_CASE("extractFieldVals", "[Request]") {
         REQUIRE(v.size() == 1);
         CHECK(std::get<cndl::KV_Pair>(v[0]) == cndl::KV_Pair{"a", "b"});
     }
+    SECTION("quoted values keep their delimiters") {
+        auto v = cndl::extractFieldVals(R"(form-data; name="f"; filename="a; b,c.txt")");
+        REQUIRE(v.size() == 3);
+        CHECK(std::get<std::string>(v[0]) == "form-data");
+        CHECK(std::get<cndl::KV_Pair>(v[1]) == cndl::KV_Pair{"name", "f"});
+        CHECK(std::get<cndl::KV_Pair>(v[2]) == cndl::KV_Pair{"filename", "a; b,c.txt"});
+    }
+    SECTION("escaped characters in quoted values") {
+        auto v = cndl::extractFieldVals(R"(filename="a\"b;c\\d"; x=y)");
+        REQUIRE(v.size() == 2);
+        CHECK(std::get<cndl::KV_Pair>(v[0]) == cndl::KV_Pair{"filename", R"(a"b;c\d)"});
+        CHECK(std::get<cndl::KV_Pair>(v[1]) == cndl::KV_Pair{"x", "y"});
+    }
+    SECTION("whitespace around the equals sign") {
+        auto v = cndl::extractFieldVals(R"(multipart/form-data; boundary = "x;y")");
+        REQUIRE(v.size() == 2);
+        CHECK(std::get<cndl::KV_Pair>(v[1]) == cndl::KV_Pair{"boundary", "x;y"});
+    }
+    SECTION("quotes are not special in query strings") {
+        auto h = cndl::parse_header("GET /?a=\"x&b=y\" HTTP/1.1\r\nHost: h\r\n");
+        CHECK(h.url_args.find("a")->second == "\"x");
+        CHECK(h.url_args.find("b")->second == "y\"");
+    }
     SECTION("values are not url-unescaped") {
         auto v = cndl::extractFieldVals("a=%zz");
         REQUIRE(v.size() == 1);
@@ -118,6 +141,16 @@ TEST_CASE("readMultipartBody", "[Request]") {
     CHECK(to_string(args.find("a")->second.content) == "contains --XY in the middle");
     CHECK(to_string(args.find("b")->second.content) == "second");
 
+    SECTION("quoted file name with delimiters") {
+        auto a = cndl::readMultipartBody("--XY\r\n"
+                                         "Content-Disposition: form-data; name=\"f\"; filename=\"a; b.txt\"\r\n\r\n"
+                                         "data\r\n"
+                                         "--XY--\r\n", "XY");
+        REQUIRE(a.count("f") == 1);
+        auto const& fields = a.find("f")->second.fields;
+        REQUIRE(fields.count("filename") == 1);
+        CHECK(fields.find("filename")->second == "a; b.txt");
+    }
     SECTION("missing closing boundary") {
         CHECK_THROWS(cndl::readMultipartBody("--XY\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx", "XY"));
     }

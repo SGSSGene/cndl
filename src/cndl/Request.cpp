@@ -42,30 +42,68 @@ std::string to_lower(std::string_view str) {
     return to_lower(std::string{str});
 }
 
-std::vector<FieldVal> extractFieldVals(std::string_view str, std::string_view delimiters) {
+std::vector<FieldVal> extractFieldVals(std::string_view str, std::string_view delimiters, bool quoted_strings) {
     if (str.empty()) {
         return {};
     }
 
     using namespace std::string_view_literals;
 
-    auto remove_quots = [](std::string_view v) {
-        if (v.size() and v[0]=='\"' and v[v.size()-1]=='\"') {
-            v = v.substr(1, v.size()-2);
+    // the position of the first of chars that is not inside a quoted-string (RFC 9110, 5.6.4), or npos
+    auto find_unquoted = [&](std::string_view s, std::string_view chars, std::size_t pos) {
+        bool in_quotes = false;
+        for (; pos < s.size(); ++pos) {
+            if (in_quotes) {
+                if (s[pos] == '\\') {
+                    ++pos; // quoted-pair: the next character is taken literally
+                } else if (s[pos] == '"') {
+                    in_quotes = false;
+                }
+            } else if (quoted_strings and s[pos] == '"') {
+                in_quotes = true;
+            } else if (chars.find(s[pos]) != std::string_view::npos) {
+                return pos;
+            }
         }
-        return v;
+        return std::string_view::npos;
+    };
+
+    auto spaces = " \t";
+    auto trim = [&](std::string_view v) {
+        auto b = v.find_first_not_of(spaces);
+        if (b == std::string_view::npos) {
+            return std::string_view{};
+        }
+        return v.substr(b, v.find_last_not_of(spaces) - b + 1);
+    };
+
+    auto remove_quots = [&](std::string_view v) {
+        if (v.size() < 2 or v[0] != '"' or v[v.size()-1] != '"') {
+            return std::string{v};
+        }
+        v = v.substr(1, v.size()-2);
+        if (not quoted_strings) {
+            return std::string{v};
+        }
+        std::string unescaped;
+        for (std::size_t i{0}; i < v.size(); ++i) {
+            if (v[i] == '\\' and i + 1 < v.size()) {
+                ++i;
+            }
+            unescaped += v[i];
+        }
+        return unescaped;
     };
 
     std::vector<FieldVal> fields;
 
     auto start {0uz};
-    auto spaces = " \t";
     while (true) {
         start = str.find_first_not_of(spaces, start);
         if (start == std::string_view::npos) {
             break; // only whitespace (or nothing) left after the last delimiter
         }
-        auto end = str.find_first_of(delimiters, start);
+        auto end = find_unquoted(str, delimiters, start);
         auto chunk = str.substr(start, end-start);
         if (chunk.empty()) {
             break;
@@ -74,11 +112,11 @@ std::vector<FieldVal> extractFieldVals(std::string_view str, std::string_view de
         if (chunk.empty()) {
             break;
         }
-        auto eq_sign = chunk.find('=');
+        auto eq_sign = find_unquoted(chunk, "=", 0);
         if (eq_sign != std::string_view::npos) {
-            fields.emplace_back(std::make_pair(std::string{remove_quots(chunk.substr(0, eq_sign))}, std::string{remove_quots(chunk.substr(eq_sign+1))}));
+            fields.emplace_back(std::make_pair(remove_quots(trim(chunk.substr(0, eq_sign))), remove_quots(trim(chunk.substr(eq_sign+1)))));
         } else {
-            fields.emplace_back(std::string{remove_quots(chunk)});
+            fields.emplace_back(remove_quots(chunk));
         }
 
         if (end == std::string::npos) {
@@ -206,7 +244,7 @@ Request::Header parse_header(std::string_view request) {
             std::replace(begin(str), end(str), '+', ' ');
             return url_unescape(str);
         };
-        auto fields = extractFieldVals(args_part, "&"sv);
+        auto fields = extractFieldVals(args_part, "&"sv, false); // quotes are not special in a URL
         for (auto const& f: fields) {
             std::visit(detail::overloaded{
                 [&](KV_Pair const& pair) {
