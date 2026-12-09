@@ -119,16 +119,8 @@ private:
     bool in_fragmented_message{false}; // a text/binary frame without FIN was received, continuations follow
 
     struct PingTimers {
-        using Clock = std::chrono::high_resolution_clock;
-        using TimePoint = std::chrono::high_resolution_clock::time_point;
-        using Duration = TimePoint::duration;
-
         simplyfile::Timer ping_timer{};
         simplyfile::Timer timeout_timer{};
-
-        Duration timeout{};
-        TimePoint last_ping_ts{};
-        TimePoint last_pong_ts{};
 
         // the timer callbacks share ownership of this state, they must not touch the Websocket after it is gone:
         // owner is reset (under mutex) when auto ping is stopped or the Websocket is destroyed

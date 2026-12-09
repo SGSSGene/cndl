@@ -115,10 +115,8 @@ public:
 
     virtual ~Route() = default;
 
+    // called by the Dispatcher, which has already checked the method (acceptsMethod)
     OptResponse operator()(Request const& request, std::cmatch const& match) override {
-        if (not acceptsMethod(request.header.method)) {
-            throw Error(405);
-        }
         ParameterTuple args;
         if (extract<0>(match, args)) {
             return invoke(request, args, std::index_sequence_for<Args...>());

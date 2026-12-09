@@ -383,7 +383,7 @@ void Websocket::setAutoPing(std::chrono::milliseconds ping_interval, std::chrono
     state->loop  = &loop;
 
     std::lock_guard lock{state->mutex};
-    state->ping_timer.reset(std::chrono::duration_cast<PingTimers::Duration>(ping_interval));
+    state->ping_timer.reset(ping_interval);
 
     loop.addFD(state->timeout_timer, [state](int){
         std::lock_guard lock{state->mutex};
