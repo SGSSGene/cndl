@@ -152,6 +152,10 @@ public:
                     return SignatureChecker::invoke(handler, request, args);
                 }
                 return false; // the URL arguments could not be converted to canOpen's parameter types
+            } else if constexpr (detail::has_onOpen_function_v<T>) {
+                // without canOpen, refuse the upgrade if onOpen could not be called with the URL arguments
+                typename detail::SignatureChecker_onOpen<T>::ParameterTuple args;
+                return detail::SignatureChecker_onOpen<T>::ArgExtractor::template extract<0>(res, args);
             }
         }
         return success;
@@ -169,6 +173,8 @@ public:
                 if (ArgExtractor::template extract<0>(res, args)) {
                     return SignatureChecker::invoke(handler, request, ws, args);
                 }
+                // canOpen accepted arguments onOpen can not take: fail loudly (closed with 1011) instead of silently
+                throw std::invalid_argument("cannot convert the URL arguments for onOpen");
             }
         } else {
             throw std::invalid_argument("cannot call onOpen with incorrect request");

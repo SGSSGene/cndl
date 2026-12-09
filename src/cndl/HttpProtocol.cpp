@@ -44,7 +44,14 @@ bool ignore_case_cmp(std::string_view l, std::string_view r) {
 ProtocolHandler::ProtocolChange connection_upgrade(Request const& request, ConnectionHandler& handler) {
     auto const& header = request.header;
     if (header.method != "GET") {
-        throw Error{405};
+        // answered here (not thrown) to add the Allow header; the connection keeps speaking http
+        Response response{Error{405, "websocket upgrades need GET"}, handler.getDispatcher().getErrorBodyGenerator()};
+        response.fields.emplace("Allow", "GET");
+        handler.write(response.serialize(header.method != "HEAD"));
+        return ProtocolHandler::ProtocolChange{};
+    }
+    if (header.version == "HTTP/1.0") {
+        throw Error{400, "websocket upgrades need HTTP/1.1"}; // RFC 6455, 4.2.1
     }
 
     auto const& fields = header.fields;
@@ -62,6 +69,11 @@ ProtocolHandler::ProtocolChange connection_upgrade(Request const& request, Conne
     if (websocket_key == fields.end() or
         websocket_version == fields.end()) {
         throw Error{400, "bad upgrade"};
+    }
+    // the key must be the base64 encoding of 16 bytes (RFC 6455, 4.2.1)
+    auto const& key = websocket_key->second;
+    if (key.size() != 24 or not key.ends_with("==") or cndl::base64_decode(key).size() != 16) {
+        throw Error{400, "bad websocket key"};
     }
     if (websocket_version->second != "13") {
         throw Error{501, "bad websocket version"};
@@ -208,8 +220,8 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                 Request request{std::move(processed_header), std::move(message)};
                 // std::cout << request.header.method << " " << request.header.url << std::endl;
                 if (con_upgrade) {
+                    // an empty protocol change: answered with an http error, the connection keeps speaking http
                     protocol_change = connection_upgrade(std::move(request), *connection_handler);
-                    break;
                 } else {
                     // dispatch request
                     auto response = dispatcher.route(std::move(request));
