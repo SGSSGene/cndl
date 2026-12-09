@@ -62,5 +62,46 @@ int main() {
 }
 ~~~
 
+## Building and testing
+
+Requirements: CMake 3.30 or newer, a C++20 compiler with `std::format` (e.g. GCC 14), and OpenSSL (libcrypto).
+The other dependencies ([simplyfile](https://github.com/SGSSGene/simplyfile), and Catch2 for the tests) are
+fetched by CMake via CPM.
+
+~~~sh
+cmake -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+~~~
+
+The tests and the example (`build/example_cndl`, serving on `localhost:8080`) are built when cndl is the top level
+project; set `-DCNDL_BUILD_TEST=OFF` to skip them. New files in `src/test_cndl` are picked up when CMake is
+configured again.
+
+## Limits and timeouts
+
+Each `cndl::Server` has `cndl::Limits` (`src/cndl/Limits.h`): maximum header, body and websocket message sizes,
+the amount of queued output after which reading pauses, and the idle, request and websocket close timeouts.
+Change them with `server.setLimits(...)`; they apply to connections accepted afterwards.
+
+## Threading and lifetimes
+
+- **IO threads**: `epoll.work()` may be called from as many threads as you like. All callbacks run on the thread that
+  handles the connection's event: route handlers, and the websocket handler's `canOpen`, `onOpen`, `onMessage`,
+  `onPing`, `onPong` and `onClose`. Callbacks of different connections run concurrently, so handlers must be thread
+  safe, and a handler that blocks also blocks that IO thread.
+- **Sending from other threads**: `Websocket::send()`, `ping()` and `close()` may be called from any thread until
+  the handler's `onClose(ws)` has returned. `onClose` is called exactly once; it runs on an IO thread, or
+  synchronously in the thread that calls `close()`. After `onClose` the `Websocket` may be destroyed at any time. A
+  safe pattern: keep the open websockets in a container guarded by a mutex, send while holding that mutex, and remove
+  the websocket under the same mutex in `onClose` (use a recursive mutex if `close()` is called while holding it).
+- **Server and Dispatcher**: a `Server` (and its `Dispatcher`) must outlive all of its connections, and the
+  `simplyfile::Epoll` must outlive the `Server`. Stop calling `epoll.work()` and let the connections end before
+  destroying them.
+- **Routes**: `removeRoute()` waits until running handlers of that route have returned, so a route may be destroyed
+  right after it; a route may also remove itself from within its own handler. A `WebsocketHandler` given to a
+  `WSRoute` must outlive the websockets it handles, unless it is passed to `Websocket::setHandler` as a
+  `std::shared_ptr`.
+
 A slightly more elaborate example can be found [here](https://github.com/nerdmaennchen/cndl/blob/demo/src/demo.cpp).
 The example also employs [qrqma](https://github.com/nerdmaennchen/qrqma) and [sargparse](https://github.com/gottliebtfreitag/sargparse).

@@ -1,0 +1,27 @@
+// SPDX-FileCopyrightText: 2026 Simon Gene Gottlieb
+// SPDX-License-Identifier: MIT
+#pragma once
+
+#include <chrono>
+#include <cstddef>
+
+namespace cndl {
+
+// limits and timeouts of the connections of a Server (see Server::setLimits)
+struct Limits {
+    std::size_t max_header_size    = 64 * 1024;        // request line + header fields of a request (else 431)
+    std::size_t max_body_size      = 16 * 1024 * 1024; // Content-Length of a request (else 413)
+    std::size_t max_message_size   = 16 * 1024 * 1024; // a (reassembled) websocket message (else closed with 1009)
+    std::size_t max_read_per_event = 64 * 1024;        // read from one connection at a time, for fairness
+    std::size_t max_queued_output  = 1024 * 1024;      // reading pauses while this much output is queued
+
+    // http connections are closed after idle_timeout without any traffic, or after request_timeout without
+    // sending anything back (e.g. a slowly sent request); checked every idle_timeout/2, so they may take up to that
+    // much longer
+    std::chrono::milliseconds idle_timeout{60'000};
+    std::chrono::milliseconds request_timeout{300'000};
+    // after a websocket close frame was sent: how long to wait for the peer to close the connection
+    std::chrono::milliseconds close_timeout{5'000};
+};
+
+}
