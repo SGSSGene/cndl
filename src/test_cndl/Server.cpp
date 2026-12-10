@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <filesystem>
 #include <iterator>
@@ -749,4 +750,92 @@ TEST_CASE("no messages are delivered after onClose", "[Server][Websocket]") {
     CHECK(handler.pings == 0);
     CHECK(handler.closes == 1);
     CHECK(handler.after_close == 0);
+}
+
+TEST_CASE("auto ping detects dead peers", "[Server][Websocket]") {
+    struct PingHandler : EchoHandler {
+        std::chrono::milliseconds interval, timeout;
+        PingHandler(std::chrono::milliseconds i, std::chrono::milliseconds t) : interval{i}, timeout{t} {}
+        void onOpen(cndl::Request const&, cndl::Websocket& ws) { ws.setAutoPing(interval, timeout); }
+    };
+    using namespace std::chrono_literals;
+
+    SECTION("a peer that does not answer, the ping interval is shorter than the timeout") {
+        PingHandler handler{50ms, 300ms}; // every ping used to restart the timeout
+        auto server = std::make_unique<TestServer>();
+        cndl::WSRoute<PingHandler> route{std::regex{"/ping"}, handler};
+        server->server.getDispatcher().addRoute(route);
+        Client c{server->port};
+        c.send(upgrade_request(ws_key, "/ping"));
+        auto r = c.read_response();
+        REQUIRE(r);
+        REQUIRE(r->status == 101);
+        auto start = std::chrono::steady_clock::now();
+        int pings{0};
+        std::optional<Frame> f;
+        while (pings < 100 and (f = read_frame(c)) and f->opcode == op_ping) {
+            ++pings; // never answered
+        }
+        REQUIRE(f);
+        CHECK(f->opcode == op_close);
+        CHECK(f->payload.substr(2) == "ping timeout");
+        CHECK(pings == 1); // no further pings while waiting for the pong
+        CHECK(std::chrono::steady_clock::now() - start < 2s);
+        server->server.getDispatcher().removeRoute(route);
+    }
+
+    SECTION("a peer that answers is kept") {
+        PingHandler handler{50ms, 300ms};
+        auto server = std::make_unique<TestServer>();
+        cndl::WSRoute<PingHandler> route{std::regex{"/ping"}, handler};
+        server->server.getDispatcher().addRoute(route);
+        Client c{server->port};
+        c.send(upgrade_request(ws_key, "/ping"));
+        auto r = c.read_response();
+        REQUIRE(r);
+        REQUIRE(r->status == 101);
+        for (int i{0}; i < 15; ++i) { // 15 pings take longer than the timeout
+            auto ping = read_frame(c);
+            REQUIRE(ping);
+            REQUIRE(ping->opcode == op_ping);
+            c.send(frame(op_pong, ping->payload));
+        }
+        CHECK(handler.closes == 0);
+        server->server.getDispatcher().removeRoute(route);
+    }
+
+    SECTION("a peer that does not read") {
+        PingHandler handler{50ms, 200ms};
+        auto server = std::make_unique<TestServer>(cndl::Limits{.max_queued_output = 64 * 1024, .close_timeout = 200ms});
+        cndl::WSRoute<PingHandler> route{std::regex{"/ping"}, handler};
+        server->server.getDispatcher().addRoute(route);
+        Client c{server->port, 4 * 1024};
+        c.send(upgrade_request(ws_key, "/ping"));
+        auto r = c.read_response();
+        REQUIRE(r);
+        REQUIRE(r->status == 101);
+        // fill the server's output queue with echoes that are never read; the pings stay queued behind them
+        std::thread writer{[&] {
+            try {
+                for (int i{0}; i < 64; ++i) {
+                    c.send(frame(op_bin, std::string(16 * 1024, 'x')));
+                }
+            } catch (...) {
+            }
+        }};
+        std::this_thread::sleep_for(1500ms);
+        CHECK(handler.closes == 1);
+        // the server has given up the connection: reading ends with EOF or a reset, not with the client's timeout
+        auto start = std::chrono::steady_clock::now();
+        ssize_t res;
+        while ((res = c.fill()) > 0) {
+            c.buffer.clear();
+        }
+        int const err = errno;
+        CHECK((res == 0 or err == ECONNRESET));
+        CHECK(std::chrono::steady_clock::now() - start < 3s);
+        ::shutdown(c.fd, SHUT_RDWR);
+        writer.join();
+        server->server.getDispatcher().removeRoute(route);
+    }
 }

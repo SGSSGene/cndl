@@ -12,6 +12,8 @@
 #include <chrono>
 #include <mutex>
 #include <utility>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>
 
@@ -264,6 +266,21 @@ struct ConnectionHandler::Pimpl {
         }
     }
 
+    // websockets are long lived and have no timeout (unless they use auto ping): let TCP detect a peer that is gone
+    // (dead after about 1.5 * idle_timeout without any answer). A peer that is alive but does not read is only
+    // detected by auto ping
+    void enableKeepalive() {
+        int const idle     = std::max(1, static_cast<int>(limits.idle_timeout / std::chrono::seconds{1}));
+        int const interval = std::max(1, idle / 6);
+        int const count    = 3;
+        int const on       = 1;
+        // best effort: without keepalive the connection still works
+        ::setsockopt(con, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on));
+        ::setsockopt(con, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
+        ::setsockopt(con, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval));
+        ::setsockopt(con, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count));
+    }
+
     // passes in_buf to the protocol
     void processInput(bool eof) {
         peer_eof = peer_eof or eof;
@@ -282,6 +299,7 @@ struct ConnectionHandler::Pimpl {
             protocol = std::move(*prot_change);
             if (protocol) {
                 stopHttpIdleGuard(); // upgraded (websocket): no http timeouts anymore
+                enableKeepalive();
             }
         }
         // the protocol stops processing while too much output is queued; handleEvent passes the rest again once the

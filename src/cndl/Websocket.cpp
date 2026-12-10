@@ -217,6 +217,7 @@ Websocket::ConsumeResult Websocket::parseFrames(ByteView bv, std::size_t& consum
                 if (auto_ping) {
                     std::lock_guard lock{auto_ping->mutex};
                     auto_ping->timeout_timer.cancel();
+                    auto_ping->awaiting_pong = false;
                 }
                 handler->onPong(*this, BinMessage{unmasked.data(), unmasked.size()});
             }
@@ -396,7 +397,11 @@ void Websocket::setAutoPing(std::chrono::milliseconds ping_interval, std::chrono
             state->loop->rmFD(state->timeout_timer, false); // auto ping was stopped, see stopAutoPing
             return;
         }
-        state->owner->close(CloseCode::normal, "ping timeout");
+        auto& owner = *state->owner;
+        owner.close(CloseCode::normal, "ping timeout");
+        // the close frame may never be sent: a peer that does not read keeps the output queued (and the close
+        // timeout only starts once the close frame was sent). Shut down now, the connection ends after close_timeout
+        owner.connection_handler->shutdown(owner.connection_handler->getLimits().close_timeout);
     }, EPOLLIN|EPOLLET);
 
     loop.addFD(state->ping_timer, [state, timeout](int){
@@ -406,15 +411,13 @@ void Websocket::setAutoPing(std::chrono::milliseconds ping_interval, std::chrono
             state->loop->rmFD(state->ping_timer, false); // auto ping was stopped, see stopAutoPing
             return;
         }
-        // the ping might be sent after the Websocket is gone, so only hold a weak reference
-        state->owner->ping("ping?", [weak_state = std::weak_ptr{state}, timeout]{
-            if (auto s = weak_state.lock()) {
-                std::lock_guard lock{s->mutex};
-                if (s->owner) {
-                    s->timeout_timer.reset(timeout, true);
-                }
-            }
-        });
+        if (state->awaiting_pong) {
+            return; // the timeout of the previous ping still runs, it must not be restarted
+        }
+        // the timeout starts when the ping is queued, not when it was sent: a peer that does not read never gets it
+        state->awaiting_pong = true;
+        state->timeout_timer.reset(timeout, true);
+        state->owner->ping("ping?");
     }, EPOLLIN|EPOLLET);
 
     auto_ping = std::move(state);

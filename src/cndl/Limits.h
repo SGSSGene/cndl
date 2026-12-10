@@ -17,7 +17,8 @@ struct Limits {
 
     // http connections are closed after idle_timeout without any traffic, or after request_timeout without
     // sending anything back (e.g. a slowly sent request); checked every idle_timeout/2, so they may take up to that
-    // much longer
+    // much longer. Websockets use idle_timeout for TCP keepalive instead (a peer that is gone is detected after about
+    // 1.5 * idle_timeout); use Websocket::setAutoPing to also detect peers that are alive but do not answer
     std::chrono::milliseconds idle_timeout{60'000};
     std::chrono::milliseconds request_timeout{300'000};
     // after a websocket close frame was sent: how long to wait for the peer to close the connection

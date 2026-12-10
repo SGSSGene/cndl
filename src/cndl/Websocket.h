@@ -91,7 +91,9 @@ struct Websocket : ProtocolHandler {
     /*
      * setup auto ping (a ping will be auto scheduled on the io handler of this socket's connection_handler)
      * ping_interval: how often to send a ping
-     * timeout: how long to wait for a timeout before considering this connection broken
+     * timeout: how long to wait for the pong (from when the ping is queued) before considering this connection broken;
+     *          then it is closed with "ping timeout" and ends after the close_timeout of the server's Limits, also if
+     *          the peer does not read anymore. No new ping is sent while a pong is outstanding
      */
     void setAutoPing(std::chrono::milliseconds ping_interval, std::chrono::milliseconds timeout);
 private:
@@ -126,6 +128,7 @@ private:
         // owner is reset (under mutex) when auto ping is stopped or the Websocket is destroyed
         Websocket* owner{nullptr};
         simplyfile::Epoll* loop{nullptr};
+        bool awaiting_pong{false}; // a ping was sent and its timeout runs; no further ping until the pong arrives
         std::recursive_mutex mutex{}; // recursive: a timer callback holding it may call close(), which stops auto ping
 
         PingTimers() {}
