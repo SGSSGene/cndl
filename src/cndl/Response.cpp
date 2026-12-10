@@ -303,7 +303,8 @@ std::vector<std::byte> Response::serialize(bool with_body) const {
     }
     append_str(serialized, "\r\n"sv);
 
-    if (message_body and with_body) {
+    // a body set anyway is dropped: the client reads none, it would be taken for the start of the next response
+    if (message_body and with_body and may_have_body) {
         serialized.insert(serialized.end(), message_body->begin(), message_body->end());
     }
 

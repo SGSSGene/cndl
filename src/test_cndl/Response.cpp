@@ -47,3 +47,13 @@ TEST_CASE("header names are case-insensitive", "[Response]") {
     CHECK(s.find("ontent-Type") == std::string::npos);
     CHECK(r.fields.contains("CONTENT-LENGTH"));
 }
+
+TEST_CASE("no body on responses that must not have one", "[Response]") {
+    for (int code : {101, 204, 304}) {
+        cndl::Response r{std::string_view{"body"}};
+        r.status_code = code;
+        auto s = serialize(r);
+        CHECK(s.ends_with("\r\n\r\n")); // the head ends the response, the body set anyway is dropped
+        CHECK(s.find("body") == std::string::npos);
+    }
+}
