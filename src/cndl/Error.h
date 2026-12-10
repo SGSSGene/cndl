@@ -3,11 +3,17 @@
 #pragma once
 
 #include <stdexcept>
+#include <string>
 
 namespace cndl {
 
 struct Error : std::runtime_error {
     Error(int code, char const* message)
+    : std::runtime_error(message)
+    , m_code{code}
+    {}
+
+    Error(int code, std::string const& message)
     : std::runtime_error(message)
     , m_code{code}
     {}

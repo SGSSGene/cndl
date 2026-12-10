@@ -5,6 +5,7 @@
 #include <charconv>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 namespace cndl {
@@ -30,10 +31,13 @@ struct Extractor<std::string> {
     }
 };
 
-template<>
-struct Extractor<int> {
+// numbers (integers and floating point, e.g. int, unsigned, std::size_t, double); the whole match must be the number,
+// a value out of range does not match (the request gets 404)
+template<typename T>
+    requires (std::is_arithmetic_v<T> and not std::is_same_v<T, bool>)
+struct Extractor<T> {
     template<typename IterPairT>
-    static bool extract(IterPairT in, int& out) noexcept {
+    static bool extract(IterPairT in, T& out) noexcept {
         auto res = std::from_chars(in.first, in.second, out);
         if (res.ptr != in.second or res.ec != std::errc{}) {
             return false;

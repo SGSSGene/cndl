@@ -78,6 +78,15 @@ The tests and the example (`build/example_cndl`, serving on `localhost:8080`) ar
 project; set `-DCNDL_BUILD_TEST=OFF` to skip them. New files in `src/test_cndl` are picked up when CMake is
 configured again.
 
+## Routing
+
+An HTTP request goes to the route whose regex matches the whole path and whose methods include the request's (`HEAD`
+is served by `GET` routes); if several match, the most specific one wins (the one whose capture groups match the
+fewest characters). The capture groups become the handler's parameters: `std::string`, `std::string_view` or any
+number type (`int`, `unsigned`, `std::size_t`, `double`, ...); a capture that does not convert gives 404.
+A websocket upgrade goes to the first `WSRoute`, in the order they were added, whose regex matches and whose
+`canOpen` accepts it.
+
 ## Limits and timeouts
 
 Each `cndl::Server` has `cndl::Limits` (`src/cndl/Limits.h`): maximum header, body and websocket message sizes,

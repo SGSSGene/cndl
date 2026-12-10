@@ -142,3 +142,35 @@ TEST_CASE("exceptions while routing do not terminate", "[Dispatcher]") {
     request.header.resource = "/unknown";
     CHECK_THROWS_AS(dispatcher.route(request), std::runtime_error); // the caller answers with a 500
 }
+
+TEST_CASE("route parameters of number types", "[Dispatcher]") {
+    cndl::Dispatcher dispatcher;
+    cndl::Route sized{std::regex{"/sized/(\\d+)"}, [](cndl::Request const&, std::size_t n) -> cndl::OptResponse {
+        return cndl::Response{std::to_string(n)};
+    }};
+    cndl::Route scaled{std::regex{"/scaled/([0-9.]+)"}, [](cndl::Request const&, double d) -> cndl::OptResponse {
+        return cndl::Response{std::to_string(d * 2)};
+    }};
+    cndl::Route failing{std::regex{"/failing"}, [](cndl::Request const&) -> cndl::OptResponse {
+        throw cndl::Error{418, std::string{"built "} + "at runtime"};
+    }};
+    dispatcher.addRoute(sized);
+    dispatcher.addRoute(scaled);
+    dispatcher.addRoute(failing);
+    auto get = [&](std::string resource) {
+        cndl::Request request;
+        request.header.method   = "GET";
+        request.header.resource = std::move(resource);
+        auto response = dispatcher.route(request);
+        auto& body    = *response.message_body;
+        return std::make_pair(response.status_code, std::string{reinterpret_cast<char const*>(body.data()), body.size()});
+    };
+    CHECK(get("/sized/18446744073709551615") == std::make_pair(200, std::string{"18446744073709551615"}));
+    CHECK(get("/sized/18446744073709551616").first == 404); // out of range
+    CHECK(get("/scaled/1.25") == std::make_pair(200, std::to_string(2.5)));
+    CHECK(get("/scaled/1.2.3").first == 404);               // not a number as a whole
+    CHECK(get("/failing") == std::make_pair(418, std::string{"built at runtime"}));
+    dispatcher.removeRoute(sized);
+    dispatcher.removeRoute(scaled);
+    dispatcher.removeRoute(failing);
+}
