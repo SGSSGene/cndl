@@ -198,9 +198,12 @@ simplyfile::Epoll& Server::getEpoll() {
 
 
 Server& Server::getGlobalServer() {
-    static simplyfile::Epoll epoll;
-    static Server global_instance{epoll};
-    return global_instance;
+    // never destroyed (intentionally leaked): at process exit, destroying the epoll would tear down the connections
+    // that are still open, calling onClose on websocket handlers that may already be destroyed, while IO threads may
+    // still be working on it. The OS closes the sockets instead
+    static auto* epoll           = new simplyfile::Epoll;
+    static auto* global_instance = new Server{*epoll};
+    return *global_instance;
 }
 
 

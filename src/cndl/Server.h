@@ -30,7 +30,8 @@ struct Server {
 
     simplyfile::Epoll& getEpoll();
 
-    // returns a singleton for applications where the routing shall be done globally
+    // returns a singleton for applications where the routing shall be done globally. It is never destroyed: at process
+    // exit its connections are not closed (no onClose is called), the OS closes their sockets
     static Server& getGlobalServer();
 
 private:
