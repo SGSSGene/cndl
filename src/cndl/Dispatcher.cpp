@@ -8,6 +8,7 @@
 #include <mutex>
 #include <vector>
 #include <ranges>
+#include <shared_mutex>
 #include <utility>
 
 namespace cndl {
@@ -23,9 +24,10 @@ struct Dispatcher::Pimpl {
     ErrorBodyGenerator error_body_generator;
     // method -> handler
     std::vector<RouteBase*> routes;
-    std::mutex routes_mutex;
+    std::shared_mutex routes_mutex; // shared: routes are selected (regex matching) on all IO threads in parallel
     // number of running handler invocations per route; removeRoute waits until it drops to zero
-    std::map<RouteBase*, int> routes_in_flight;
+    std::mutex in_flight_mutex;
+    std::map<RouteBase*, int> routes_in_flight; // guarded by in_flight_mutex
     std::condition_variable routes_cv;
 
     std::vector<WSRouteBase*> ws_routes;
@@ -41,7 +43,7 @@ struct Dispatcher::Pimpl {
 
 Response Dispatcher::route(Request const& request) {
     // only held while selecting a route, not while its handler runs
-    std::unique_lock lock{pimpl->routes_mutex};
+    std::shared_lock lock{pimpl->routes_mutex};
     struct URLMatchInfo {
         std::cmatch match{};
         RouteBase* route{};
@@ -95,7 +97,11 @@ Response Dispatcher::route(Request const& request) {
 
     // keep the route registered (alive) while its handler runs without holding the lock
     auto* route = best_route->route;
-    ++pimpl->routes_in_flight[route];
+    {
+        // still under the shared lock: the route can not be removed before it is counted
+        std::lock_guard in_flight_lock{pimpl->in_flight_mutex};
+        ++pimpl->routes_in_flight[route];
+    }
     lock.unlock();
     struct InFlightGuard {
         Pimpl& pimpl;
@@ -103,7 +109,7 @@ Response Dispatcher::route(Request const& request) {
         RouteBase* previous = std::exchange(executing_route, route);
         ~InFlightGuard() {
             executing_route = previous;
-            std::lock_guard lock{pimpl.routes_mutex};
+            std::lock_guard lock{pimpl.in_flight_mutex};
             if (--pimpl.routes_in_flight[route] == 0) {
                 pimpl.routes_in_flight.erase(route);
                 pimpl.routes_cv.notify_all();
@@ -163,15 +169,18 @@ void Dispatcher::routeWS(Request const& request, unique_func<void(WSRouteBase&)>
 }
 
 void Dispatcher::addRoute(RouteBase& r) {
-    std::lock_guard lock{pimpl->routes_mutex};
+    std::unique_lock lock{pimpl->routes_mutex};
     auto& routes = pimpl->routes;
     routes.emplace_back(&r);
 }
 
 void Dispatcher::removeRoute(RouteBase& r) {
-    std::unique_lock lock{pimpl->routes_mutex};
-    auto& routes = pimpl->routes;
-    std::erase(routes, &r); // no-op if r was never added
+    {
+        std::unique_lock lock{pimpl->routes_mutex};
+        std::erase(pimpl->routes, &r); // no-op if r was never added
+    }
+    // no new handler invocation can start now (a route selected before is already counted, see route()).
+    std::unique_lock lock{pimpl->in_flight_mutex};
     // wait for running handlers of this route to finish, so the caller may destroy it afterwards
     // (unless the route removes itself from within its own handler)
     if (executing_route != &r) {
