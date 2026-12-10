@@ -1,0 +1,77 @@
+// SPDX-FileCopyrightText: 2026 Simon Gene Gottlieb
+// SPDX-License-Identifier: CC0-1.0
+#include <catch2/catch_all.hpp>
+#include <cndl/Error.h>
+#include <cndl/StaticFileHandler.h>
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <future>
+#include <string>
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace {
+
+struct TempDir {
+    std::filesystem::path path;
+    TempDir() {
+        auto tmpl = (std::filesystem::temp_directory_path() / "cndl_test_XXXXXX").string();
+        REQUIRE(::mkdtemp(tmpl.data()) != nullptr);
+        path = tmpl;
+    }
+    ~TempDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+};
+
+int status_of(cndl::StaticFileHandler const& handler, std::string const& resource) {
+    cndl::Request request;
+    request.header.method = "GET";
+    try {
+        auto response = handler(request, resource);
+        return response ? response->status_code : 0;
+    } catch (cndl::Error const& e) {
+        return e.code();
+    }
+}
+
+}
+
+TEST_CASE("StaticFileHandler", "[StaticFileHandler]") {
+    TempDir dir;
+    std::ofstream{dir.path / "a.txt"} << "hello";
+    cndl::StaticFileHandler handler{dir.path};
+
+    SECTION("a regular file is served") {
+        cndl::Request request;
+        request.header.method = "GET";
+        auto response = handler(request, "a.txt");
+        REQUIRE(response);
+        CHECK(response->status_code == 200);
+        REQUIRE(response->message_body);
+        CHECK(response->message_body->size() == 5);
+    }
+    SECTION("paths with a NUL are refused") {
+        CHECK(status_of(handler, std::string{"a.txt\0.png", 10}) == 404);
+        CHECK_FALSE(handler.can_serve_resource(std::string{"a.txt\0.png", 10}));
+    }
+    SECTION("a FIFO is refused without blocking") {
+        auto fifo = dir.path / "fifo";
+        REQUIRE(::mkfifo(fifo.c_str(), 0600) == 0);
+        auto result = std::async(std::launch::async, [&] { return status_of(handler, "fifo"); });
+        bool done = result.wait_for(std::chrono::seconds{2}) == std::future_status::ready;
+        if (not done) {
+            // unblock the handler: a writer appears
+            int w = ::open(fifo.c_str(), O_WRONLY | O_NONBLOCK);
+            ::close(w);
+        }
+        CHECK(done);
+        CHECK(result.get() == 404);
+        CHECK_FALSE(handler.can_serve_resource("fifo"));
+    }
+}
