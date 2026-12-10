@@ -4,10 +4,15 @@
 
 #include "ConnectionHandler.h"
 
+#include <simplyfile/Timer.h>
+
+#include <cerrno>
+#include <chrono>
 #include <list>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <vector>
 
 #include <fcntl.h>
 #include <sys/socket.h>
@@ -27,12 +32,32 @@ struct Server::Pimpl {
 
     // reserved file descriptor: when the process runs out of fds, it is released to accept and drop the pending
     // connection; otherwise that connection stays in the backlog and accepting is retried forever
+    std::mutex spare_mutex; // several listening sockets may run out of fds at the same time
     int spare_fd{::open("/dev/null", O_RDONLY | O_CLOEXEC)};
 
+    // when no fd can be freed to drop a pending connection (or the kernel is out of memory), the listening socket is
+    // not rearmed (it would report the pending connection right away, again and again), but by this timer a little
+    // later. Created up front: there may be no fd left when it is needed
+    simplyfile::Timer accept_retry_timer;
+    std::mutex paused_mutex;
+    std::vector<simplyfile::ServerSocket*> paused; // guarded by paused_mutex
+
     Pimpl(simplyfile::Epoll& epoll) : m_epoll{epoll} {
+        m_epoll.addFD(accept_retry_timer, [this](int) {
+            accept_retry_timer.getElapsed();
+            std::vector<simplyfile::ServerSocket*> to_resume;
+            {
+                std::lock_guard lock{paused_mutex};
+                to_resume.swap(paused);
+            }
+            for (auto* ss : to_resume) {
+                m_epoll.modFD(*ss, EPOLLIN|EPOLLONESHOT);
+            }
+        }, EPOLLIN|EPOLLET, "cndl::accept_retry");
     }
 
     ~Pimpl() {
+        m_epoll.rmFD(accept_retry_timer, true); // first: it rearms the listening sockets
         for (auto& ss : server_sockets) {
             m_epoll.rmFD(ss, true);
         }
@@ -41,40 +66,72 @@ struct Server::Pimpl {
         }
     }
 
-    void drop_pending_connection(simplyfile::ServerSocket const& ss) {
-        if (spare_fd >= 0) {
-            ::close(spare_fd);
+    // out of fds: frees the spare fd to accept and drop one pending connection. Returns false if there is no spare
+    // fd (it could not be reopened yet), then nothing was dropped
+    bool drop_pending_connection(simplyfile::ServerSocket const& ss) {
+        std::lock_guard lock{spare_mutex};
+        if (spare_fd < 0) {
+            spare_fd = ::open("/dev/null", O_RDONLY | O_CLOEXEC); // fds may have been freed meanwhile
         }
-        if (int fd = ::accept(ss, nullptr, nullptr); fd >= 0) {
+        if (spare_fd < 0) {
+            return false;
+        }
+        ::close(spare_fd);
+        if (int fd = ::accept4(ss, nullptr, nullptr, SOCK_CLOEXEC); fd >= 0) {
             ::close(fd);
         }
         spare_fd = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+        return true;
+    }
+
+    void pause_accepting(simplyfile::ServerSocket& ss) {
+        {
+            std::lock_guard lock{paused_mutex};
+            paused.push_back(&ss);
+        }
+        accept_retry_timer.reset(std::chrono::milliseconds{100}, true);
     }
 
     void listen(simplyfile::Host const& host, int backlog) {
         auto& ss = server_sockets.emplace_back(host);
         ss.setFlags(O_NONBLOCK);
-        m_epoll.addFD(ss, [this, &ss](int flags) {
+        m_epoll.addFD(ss, [this, &ss, host](int flags) {
             if (not (flags & EPOLLIN)) {
                 // an error/hang up on the listening socket without pending connections: it is unusable
                 m_epoll.rmFD(ss, false);
                 return;
             }
             while (true) {
-                auto client = [&]() -> std::optional<simplyfile::ClientSocket> {
-                    try {
-                        return ss.accept();
-                    } catch (std::runtime_error const&) {
-                        return std::nullopt; // e.g. EMFILE/ENFILE: out of file descriptors
+                auto peer = host;
+                peer.sockaddrLen = sizeof(peer.sockaddr);
+                int client_fd = ::accept4(ss, reinterpret_cast<sockaddr*>(&peer.sockaddr), &peer.sockaddrLen, SOCK_CLOEXEC);
+                if (client_fd < 0) {
+                    int const err = errno;
+                    if (err == EAGAIN or err == EWOULDBLOCK) {
+                        break; // all pending connections are accepted
                     }
-                }();
-                if (not client) {
-                    drop_pending_connection(ss);
-                    break; // rearm below, so remaining connections are retried
+                    if (err == EMFILE or err == ENFILE) {
+                        // out of file descriptors: the pending connection is dropped, else it would be reported
+                        // again right away
+                        if (drop_pending_connection(ss)) {
+                            break; // rearm below, so remaining connections are retried
+                        }
+                        pause_accepting(ss);
+                        return;
+                    }
+                    if (err == ENOBUFS or err == ENOMEM) {
+                        pause_accepting(ss); // out of memory: retry later
+                        return;
+                    }
+                    if (err == EBADF or err == EINVAL or err == ENOTSOCK or err == EFAULT) {
+                        m_epoll.rmFD(ss, false); // the listening socket is unusable
+                        return;
+                    }
+                    // EINTR, ECONNABORTED, EPERM (firewall), EPROTO and the network errors accept passes on: they
+                    // only concern this connection (which is gone), go on with the next one
+                    continue;
                 }
-                if (not client->valid()) {
-                    break;
-                }
+                std::optional<simplyfile::ClientSocket> client{std::in_place, client_fd, peer};
                 try {
                     client->setFlags(O_NONBLOCK);
 
