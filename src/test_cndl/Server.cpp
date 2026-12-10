@@ -1014,3 +1014,16 @@ TEST_CASE("only valid frames can be sent", "[Server][Websocket]") {
     CHECK(handler.refused == 4);
     server->server.getDispatcher().removeRoute(route);
 }
+
+TEST_CASE("a frame sent together with the upgrade request", "[Server][Websocket]") {
+    TestServer server;
+    Client c{server.port};
+    // one write: the upgrade request and a first frame (a client should wait for the 101, but it must not get lost)
+    c.send(upgrade_request() + frame(op_text, "early"));
+    auto r = c.read_response();
+    REQUIRE(r);
+    REQUIRE(r->status == 101);
+    auto echo = read_frame(c); // no further data is sent
+    REQUIRE(echo);
+    CHECK(echo->payload == "early");
+}

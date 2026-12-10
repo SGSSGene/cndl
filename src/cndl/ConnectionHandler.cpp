@@ -308,6 +308,12 @@ struct ConnectionHandler::Pimpl {
             if (protocol) {
                 stopHttpIdleGuard(); // upgraded (websocket): no http timeouts anymore
                 enableKeepalive();
+                if (not in_buf.empty()) {
+                    // data received together with the upgrade request belongs to the new protocol: pass it on now,
+                    // more input may never come (this call also handles the EOF and back-pressure)
+                    processInput(false);
+                    return;
+                }
             }
         }
         // the protocol stops processing while too much output is queued; handleEvent passes the rest again once the
