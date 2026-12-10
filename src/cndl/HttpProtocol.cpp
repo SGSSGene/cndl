@@ -150,6 +150,20 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                     auto expect = header->fields.find("expect");
                     if (expect != header->fields.end() and ignore_case_cmp(expect->second, "100-continue"sv)
                         and header->version != "HTTP/1.0" and received.size() < header->content_length) {
+                        // a request no route takes is refused right away, before the client sends the body (upgrades
+                        // are not routed by the http routes, they are checked once the request is complete)
+                        if (not header->fields.contains("upgrade")) {
+                            if (auto refusal = dispatcher.refuse(Request{*header, {}})) {
+                                bool const head = header->method == "HEAD";
+                                header.reset();
+                                // the body is not read: the connection ends (a body sent anyway is drained)
+                                protocol_change = nullptr;
+                                refusal->fields.erase("Connection");
+                                refusal->fields.emplace("Connection", "close");
+                                connection_handler->write(refusal->serialize(not head));
+                                continue;
+                            }
+                        }
                         constexpr auto interim = "HTTP/1.1 100 Continue\r\n\r\n"sv;
                         auto bytes = std::as_bytes(std::span{interim});
                         connection_handler->write(ByteBuf{bytes.begin(), bytes.end()});

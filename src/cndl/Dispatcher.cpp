@@ -10,6 +10,7 @@
 #include <ranges>
 #include <shared_mutex>
 #include <utility>
+#include <variant>
 
 namespace cndl {
 
@@ -41,9 +42,15 @@ struct Dispatcher::Pimpl {
     {}
 };
 
-Response Dispatcher::route(Request const& request) {
-    // only held while selecting a route, not while its handler runs
-    std::shared_lock lock{pimpl->routes_mutex};
+namespace {
+struct Selected {
+    RouteBase* route;
+    std::cmatch match;
+};
+}
+
+// the best route for the request, or the 404/405 response if there is none; the caller holds routes_mutex
+static std::variant<Selected, Response> select_route(Dispatcher::Pimpl& pimpl, Request const& request) {
     struct URLMatchInfo {
         std::cmatch match{};
         RouteBase* route{};
@@ -52,7 +59,7 @@ Response Dispatcher::route(Request const& request) {
     std::vector<URLMatchInfo> match_infos;
     std::vector<std::string> allowed_methods; // methods of routes whose path matches but whose method does not
 
-    for (auto* r : pimpl->routes) {
+    for (auto* r : pimpl.routes) {
         auto match = r->match(request);
         if (not match) {
             continue;
@@ -84,7 +91,7 @@ Response Dispatcher::route(Request const& request) {
     if (best_route == match_infos.end()) {
         if (not allowed_methods.empty()) {
             // the resource exists, but not for this method
-            Response response{405, pimpl->error_body_generator};
+            Response response{405, pimpl.error_body_generator};
             std::string allow;
             for (auto const& m : allowed_methods) {
                 allow += (allow.empty() ? "" : ", ") + m;
@@ -92,8 +99,28 @@ Response Dispatcher::route(Request const& request) {
             response.fields.emplace("Allow", std::move(allow));
             return response;
         }
-        return Response{404, pimpl->error_body_generator};
+        return Response{404, pimpl.error_body_generator};
     }
+    return Selected{best_route->route, best_route->match};
+}
+
+std::optional<Response> Dispatcher::refuse(Request const& request) {
+    std::shared_lock lock{pimpl->routes_mutex};
+    auto selected = select_route(*pimpl, request);
+    if (auto* response = std::get_if<Response>(&selected)) {
+        return std::move(*response);
+    }
+    return std::nullopt;
+}
+
+Response Dispatcher::route(Request const& request) {
+    // only held while selecting a route, not while its handler runs
+    std::shared_lock lock{pimpl->routes_mutex};
+    auto selected = select_route(*pimpl, request);
+    if (auto* response = std::get_if<Response>(&selected)) {
+        return std::move(*response);
+    }
+    auto best_route = &std::get<Selected>(selected);
 
     // keep the route registered (alive) while its handler runs without holding the lock
     auto* route = best_route->route;

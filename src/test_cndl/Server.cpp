@@ -370,6 +370,24 @@ TEST_CASE("http connection handling", "[Server]") {
         REQUIRE(r);
         CHECK(r->body == "x:hi");
     }
+    SECTION("Expect: 100-continue for a request no route takes") {
+        // refused before the body is sent: no 100, the final response, and the connection ends
+        c.send("POST /not/routed HTTP/1.1\r\nHost: test\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n");
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 404);
+        CHECK(r->headers["connection"] == "close");
+        c.send("hi"); // a client that sends the body anyway (e.g. after waiting) is not reset
+        CHECK(c.at_eof());
+    }
+    SECTION("Expect: 100-continue for a method the route does not take") {
+        c.send("PUT /x HTTP/1.1\r\nHost: test\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n");
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 405);
+        CHECK(r->headers["allow"] == "GET, POST, HEAD");
+        CHECK(c.at_eof());
+    }
     SECTION("an oversized header is refused") {
         c.send("GET / HTTP/1.1\r\nHost: test\r\nX-Big: " + std::string(70 * 1024, 'x'));
         auto r = c.read_response();
