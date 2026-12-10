@@ -3,6 +3,8 @@
 #include "Dispatcher.h"
 
 #include <algorithm>
+#include <atomic>
+#include <memory>
 #include <condition_variable>
 #include <map>
 #include <mutex>
@@ -22,7 +24,11 @@ thread_local WSRouteBase* executing_ws_route{nullptr};
 }
 
 struct Dispatcher::Pimpl {
-    ErrorBodyGenerator error_body_generator;
+    // replaced by setErrorBodyGenerator while requests are being answered: readers take a copy
+    std::atomic<std::shared_ptr<ErrorBodyGenerator const>> error_body_generator;
+    ErrorBodyGenerator generator() const {
+        return *error_body_generator.load();
+    }
     // method -> handler
     std::vector<RouteBase*> routes;
     std::shared_mutex routes_mutex; // shared: routes are selected (regex matching) on all IO threads in parallel
@@ -38,7 +44,7 @@ struct Dispatcher::Pimpl {
     std::condition_variable ws_cv;
 
     Pimpl(ErrorBodyGenerator generator)
-      : error_body_generator{std::move(generator)}
+      : error_body_generator{std::make_shared<ErrorBodyGenerator const>(std::move(generator))}
     {}
 };
 
@@ -91,7 +97,7 @@ static std::variant<Selected, Response> select_route(Dispatcher::Pimpl& pimpl, R
     if (best_route == match_infos.end()) {
         if (not allowed_methods.empty()) {
             // the resource exists, but not for this method
-            Response response{405, pimpl.error_body_generator};
+            Response response{405, pimpl.generator()};
             std::string allow;
             for (auto const& m : allowed_methods) {
                 allow += (allow.empty() ? "" : ", ") + m;
@@ -99,7 +105,7 @@ static std::variant<Selected, Response> select_route(Dispatcher::Pimpl& pimpl, R
             response.fields.emplace("Allow", std::move(allow));
             return response;
         }
-        return Response{404, pimpl.error_body_generator};
+        return Response{404, pimpl.generator()};
     }
     return Selected{best_route->route, best_route->match};
 }
@@ -150,13 +156,13 @@ Response Dispatcher::route(Request const& request) {
             return *resp;
         }
     } catch (Error const& err) {
-        return Response(err, pimpl->error_body_generator);
+        return Response(err, pimpl->generator());
     } catch (std::exception const&) {
-        return Response(Error{500, "internal server error"}, pimpl->error_body_generator); // do not leak internal error messages to the client
+        return Response(Error{500, "internal server error"}, pimpl->generator()); // do not leak internal error messages to the client
     } catch (...) {
-        return Response(Error{500, "uncaught error"}, pimpl->error_body_generator);
+        return Response(Error{500, "uncaught error"}, pimpl->generator());
     }
-    return Response{404, pimpl->error_body_generator};
+    return Response{404, pimpl->generator()};
 }
 
 void Dispatcher::routeWS(Request const& request, unique_func<void(WSRouteBase&)> on_accept) {
@@ -232,8 +238,12 @@ void Dispatcher::removeRoute(WSRouteBase& r) {
     }
 }
 
-Dispatcher::ErrorBodyGenerator const& Dispatcher::getErrorBodyGenerator() const {
-    return pimpl->error_body_generator;
+Dispatcher::ErrorBodyGenerator Dispatcher::getErrorBodyGenerator() const {
+    return pimpl->generator();
+}
+
+void Dispatcher::setErrorBodyGenerator(ErrorBodyGenerator generator) {
+    pimpl->error_body_generator = std::make_shared<ErrorBodyGenerator const>(std::move(generator));
 }
 
 Dispatcher::Dispatcher(ErrorBodyGenerator generator) 

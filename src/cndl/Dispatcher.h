@@ -14,6 +14,9 @@ struct Dispatcher {
     using ErrorBodyGenerator = Response::ErrorBodyGenerator;
 
     Dispatcher(ErrorBodyGenerator generator={});
+    // moving does not carry over to connections that use the Dispatcher (a Server's connections keep using its own
+    // Dispatcher): do not assign to a Server's Dispatcher, use setErrorBodyGenerator. A moved-from Dispatcher may only
+    // be assigned to or destroyed
     Dispatcher(Dispatcher&&) noexcept;
     Dispatcher& operator=(Dispatcher&&) noexcept;
     ~Dispatcher();
@@ -34,7 +37,9 @@ struct Dispatcher {
     void addRoute(WSRouteBase& r);
     void removeRoute(WSRouteBase& r);
 
-    ErrorBodyGenerator const& getErrorBodyGenerator() const;
+    ErrorBodyGenerator getErrorBodyGenerator() const;
+    // generates the bodies of error responses from now on; may be called while requests are being answered
+    void setErrorBodyGenerator(ErrorBodyGenerator generator);
     struct Pimpl;
 private:
     std::unique_ptr<Pimpl> pimpl;

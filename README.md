@@ -97,7 +97,8 @@ Change them with `server.setLimits(...)`; they apply to connections accepted aft
   the websocket under the same mutex in `onClose` (use a recursive mutex if `close()` is called while holding it).
 - **Server and Dispatcher**: a `Server` (and its `Dispatcher`) must outlive all of its connections, and the
   `simplyfile::Epoll` must outlive the `Server`. Stop calling `epoll.work()` and let the connections end before
-  destroying them.
+  destroying them. Set the error page generator with `server.getDispatcher().setErrorBodyGenerator(...)` (also while
+  serving); do not assign a new `Dispatcher` to a `Server`'s.
 - **Routes**: `removeRoute()` waits until running handlers of that route have returned, so a route may be destroyed
   right after it; a route may also remove itself from within its own handler. A `WebsocketHandler` given to a
   `WSRoute` must outlive the websockets it handles, unless it is passed to `Websocket::setHandler` as a

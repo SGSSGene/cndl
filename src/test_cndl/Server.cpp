@@ -930,3 +930,41 @@ TEST_CASE("lingering close", "[Server]") {
         CHECK(failed);
     }
 }
+
+TEST_CASE("the error body generator can be replaced while serving", "[Server]") {
+    TestServer server{{}, 2};
+    std::atomic<bool> stop{false};
+    std::atomic<int> failures{0};
+    std::thread load{[&] { // requests that end in 404 while the generator is replaced
+        try {
+            Client c{server.port};
+            while (not stop) {
+                c.send(get("/not/found"));
+                auto r = c.read_response();
+                if (not r or r->status != 404) {
+                    ++failures;
+                }
+            }
+        } catch (...) {
+            ++failures;
+        }
+    }};
+    for (int i{0}; i < 100; ++i) {
+        server.server.getDispatcher().setErrorBodyGenerator([i](int code, std::string_view) {
+            return "error " + std::to_string(code) + " from generator " + std::to_string(i);
+        });
+    }
+    stop = true;
+    load.join();
+    CHECK(failures == 0);
+
+    Client c{server.port};
+    c.send(get("/not/found"));
+    auto r = c.read_response();
+    REQUIRE(r);
+    CHECK(r->body == "error 404 from generator 99");
+    c.send(get("/still_routed")); // the routes are kept
+    r = c.read_response();
+    REQUIRE(r);
+    CHECK(r->body == "still_routed");
+}

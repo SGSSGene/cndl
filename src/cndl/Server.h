@@ -16,6 +16,7 @@ struct Server {
     Server(simplyfile::Host const& host, simplyfile::Epoll& epoll, int backlog=SOMAXCONN);
     Server(simplyfile::Epoll& epoll);
     ~Server();
+    // a moved-from Server may only be assigned to or destroyed
     Server(Server&&) noexcept;
     Server& operator=(Server&&) noexcept;
 
