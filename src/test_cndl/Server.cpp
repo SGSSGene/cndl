@@ -375,6 +375,7 @@ TEST_CASE("http connection handling", "[Server]") {
         auto r = c.read_response();
         REQUIRE(r);
         CHECK(r->status == 431);
+        CHECK(r->headers["connection"] == "close");
         CHECK(c.at_eof());
     }
     SECTION("an oversized body is refused") {
@@ -382,13 +383,26 @@ TEST_CASE("http connection handling", "[Server]") {
         auto r = c.read_response();
         REQUIRE(r);
         CHECK(r->status == 413);
+        CHECK(r->headers["connection"] == "close");
         CHECK(c.at_eof());
+    }
+    SECTION("an error that keeps the connection does not announce a close") {
+        c.send(get("/not/found"));
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 404);
+        CHECK_FALSE(r->headers.contains("connection"));
+        c.send(get("/still_open"));
+        r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 200);
     }
     SECTION("a malformed request is answered and closed") {
         c.send("GET / HTTP/1.1\r\nbroken header line\r\n\r\n");
         auto r = c.read_response();
         REQUIRE(r);
         CHECK(r->status == 400);
+        CHECK(r->headers["connection"] == "close");
         CHECK(c.at_eof());
     }
 }

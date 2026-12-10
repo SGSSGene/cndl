@@ -246,18 +246,29 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
             } else {
                 break;
             }
-        } catch (Error const& err) {
-            connection_handler->write(Response(err, dispatcher.getErrorBodyGenerator()).serialize(not head_request));
-            if (err.code() >= 500) {
-                protocol_change = nullptr; // this means no further data will be passes to this connection_handler
-            }
-        } catch (std::runtime_error const&) {
-            // do not leak internal error messages to the client
-            connection_handler->write(Response(Error{500, "internal server error"}, dispatcher.getErrorBodyGenerator()).serialize(not head_request));
-            protocol_change = nullptr; // this means no further data will be passes to this connection_handler
         } catch (...) {
-            connection_handler->write(Response(Error{500, "uncaught error"}, dispatcher.getErrorBodyGenerator()).serialize(not head_request));
-            protocol_change = nullptr; // this means no further data will be passes to this connection_handler
+            // the connection closes after errors whose request framing is unknown (protocol_change set to nullptr
+            // before the throw) and after server errors; the response says so (RFC 9112, 9.6)
+            auto respond = [&](Error const& err) {
+                Response response{err, dispatcher.getErrorBodyGenerator()};
+                if (err.code() >= 500) {
+                    protocol_change = nullptr; // this means no further data will be passes to this connection_handler
+                }
+                if (protocol_change and not *protocol_change) {
+                    response.fields.erase("Connection");
+                    response.fields.emplace("Connection", "close");
+                }
+                connection_handler->write(response.serialize(not head_request));
+            };
+            try {
+                throw;
+            } catch (Error const& err) {
+                respond(err);
+            } catch (std::runtime_error const&) {
+                respond(Error{500, "internal server error"}); // do not leak internal error messages to the client
+            } catch (...) {
+                respond(Error{500, "uncaught error"});
+            }
         }
     }
     return HttpProtocol::ConsumeResult{consumed, std::move(protocol_change)};
