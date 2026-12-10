@@ -968,3 +968,49 @@ TEST_CASE("the error body generator can be replaced while serving", "[Server]") 
     REQUIRE(r);
     CHECK(r->body == "still_routed");
 }
+
+TEST_CASE("only valid frames can be sent", "[Server][Websocket]") {
+    struct Sender : cndl::WebsocketHandler {
+        std::atomic<int> refused{0};
+        void onOpen(cndl::Request const&, cndl::Websocket&) {}
+        void onMessage(cndl::Websocket& ws, AnyMessage) override {
+            using Op = cndl::Websocket::OpCode;
+            auto bytes = [](std::string_view s) { return BinMessage{reinterpret_cast<std::byte const*>(s.data()), s.size()}; };
+            auto refuses = [&](auto f) {
+                try {
+                    f();
+                } catch (std::invalid_argument const&) {
+                    ++refused;
+                }
+            };
+            refuses([&] { ws.send(bytes("\x03\xe8"), Op::close); });
+            refuses([&] { ws.send(bytes("x"), static_cast<Op>(0x3)); });
+            refuses([&] { ws.send(bytes("x"), Op::ping, false); });
+            refuses([&] { ws.send(bytes(std::string(126, 'x')), Op::pong); });
+            // a fragmented message is fine
+            ws.send(bytes("frag"), Op::text, false);
+            ws.send(bytes("ment"), Op::continuation, true);
+        }
+    };
+    Sender handler; // outlives the server
+    auto server = std::make_unique<TestServer>();
+    cndl::WSRoute<Sender> route{std::regex{"/sender"}, handler};
+    server->server.getDispatcher().addRoute(route);
+    Client c{server->port};
+    c.send(upgrade_request(ws_key, "/sender"));
+    auto r = c.read_response();
+    REQUIRE(r);
+    REQUIRE(r->status == 101);
+    c.send(frame(op_text, "go"));
+    auto first = read_frame(c);
+    REQUIRE(first);
+    CHECK(first->opcode == op_text); // no close frame (or anything else) went out before
+    CHECK_FALSE(first->fin);
+    CHECK(first->payload == "frag");
+    auto second = read_frame(c);
+    REQUIRE(second);
+    CHECK(second->opcode == op_cont);
+    CHECK(second->fin);
+    CHECK(handler.refused == 4);
+    server->server.getDispatcher().removeRoute(route);
+}

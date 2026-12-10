@@ -286,6 +286,17 @@ void Websocket::stopAutoPing() {
 }
 
 void Websocket::send(BinMessage message, OpCode opcode, bool fin, AfterSentCB on_after_sent) {
+    switch (opcode) {
+    case OpCode::continuation: case OpCode::text: case OpCode::binary:
+        break;
+    case OpCode::ping: case OpCode::pong:
+        if (not fin or message.size() > 125) {
+            throw std::invalid_argument("control frames can not be fragmented and carry at most 125 bytes");
+        }
+        break;
+    default: // the close frame changes the state of the websocket (and calls onClose)
+        throw std::invalid_argument("invalid opcode, use close() to send a close frame");
+    }
     ApiCall call{*this};
     if (closed) {
         return; // the connection is (being) closed, nothing may be sent after the close frame

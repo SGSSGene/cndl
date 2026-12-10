@@ -85,7 +85,11 @@ struct Websocket : ProtocolHandler {
         return handler;
     }
 
-    // after close() or a peer hang up, sending is a no-op (on_after_sent is not called)
+    // after close() or a peer hang up, sending is a no-op (on_after_sent is not called).
+    // opcode: text, binary or continuation (fragments of a message, fin=false but for the last one), ping or pong
+    // (fin=true, at most 125 bytes); anything else throws std::invalid_argument (use close() for a close frame).
+    // Fragments of one message must not be interleaved with other messages: when several threads send, the sender of
+    // a fragmented message has to keep the others from sending until its last fragment (control frames may go between)
     void send(BinMessage message, OpCode opcode, bool fin=true, AfterSentCB on_after_sent={});
 
     /*
