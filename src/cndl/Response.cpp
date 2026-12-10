@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <map>
+#include <stdexcept>
 #include <string_view>
 
 namespace cndl {
@@ -220,7 +221,38 @@ Response::Response(Error const& from_error, ErrorBodyGenerator pageGenerator)
     }
 }
 
+namespace {
+// RFC 6265, 4.1.1: a value from user input must not be able to add attributes or further cookies
+bool is_cookie_name(std::string_view name) { // a token (RFC 9110, 5.6.2)
+    return not name.empty() and std::ranges::all_of(name, [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) or std::string_view{"!#$%&'*+-.^_`|~"}.find(c) != std::string_view::npos;
+    });
+}
+bool is_cookie_value(std::string_view value) {
+    if (value.size() >= 2 and value.front() == '"' and value.back() == '"') {
+        value = value.substr(1, value.size() - 2);
+    }
+    // cookie-octets: visible US-ASCII except DQUOTE, comma, semicolon and backslash
+    return std::ranges::all_of(value, [](char c) {
+        return c > 0x20 and c < 0x7f and c != '"' and c != ',' and c != ';' and c != '\\';
+    });
+}
+bool is_cookie_attribute_value(std::string_view value) { // any CHAR except CTLs or ";"
+    return std::ranges::all_of(value, [](char c) { return c >= 0x20 and c < 0x7f and c != ';'; });
+}
+}
+
 void Response::setCookie(std::string_view name, std::string_view value, CookieAttributes attributes) {
+    if (not is_cookie_name(name)) {
+        throw std::invalid_argument("invalid cookie name");
+    }
+    if (not is_cookie_value(value)) {
+        throw std::invalid_argument("invalid cookie value"); // e.g. encode it (base64, percent-encoding) first
+    }
+    if ((attributes.path and not is_cookie_attribute_value(*attributes.path))
+        or (attributes.domain and not is_cookie_attribute_value(*attributes.domain))) {
+        throw std::invalid_argument("invalid cookie path or domain");
+    }
     std::string val = std::string{name} + "=" + std::string{value};
     if (auto expires = std::get_if<struct tm>(&attributes.lifetime); expires) {
         val += "; Expires=" + mkdatestr(*expires);

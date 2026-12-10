@@ -4,6 +4,7 @@
 #include <catch2/catch_all.hpp>
 #include <cndl/Response.h>
 
+#include <stdexcept>
 #include <string>
 
 namespace {
@@ -55,5 +56,29 @@ TEST_CASE("no body on responses that must not have one", "[Response]") {
         auto s = serialize(r);
         CHECK(s.ends_with("\r\n\r\n")); // the head ends the response, the body set anyway is dropped
         CHECK(s.find("body") == std::string::npos);
+    }
+}
+
+TEST_CASE("setCookie", "[Response]") {
+    SECTION("valid cookies") {
+        cndl::Response r;
+        r.setCookie("session", "abc123", {.http_only = true, .path = "/app"});
+        r.setCookie("quoted", "\"a=b\"");
+        auto s = serialize(r);
+        CHECK(s.find("Set-Cookie: session=abc123; Secure; HttpOnly; Path=/app\r\n") != std::string::npos);
+        CHECK(s.find("Set-Cookie: quoted=\"a=b\"; Secure\r\n") != std::string::npos);
+    }
+    SECTION("input that could add attributes or cookies is refused") {
+        cndl::Response r;
+        CHECK_THROWS_AS(r.setCookie("x", "v; Domain=evil.example; Max-Age=999999"), std::invalid_argument);
+        CHECK_THROWS_AS(r.setCookie("x", "a,b"), std::invalid_argument);
+        CHECK_THROWS_AS(r.setCookie("x", "a b"), std::invalid_argument);
+        CHECK_THROWS_AS(r.setCookie("x", "a\\b"), std::invalid_argument);
+        CHECK_THROWS_AS(r.setCookie("a=b", "v"), std::invalid_argument);
+        CHECK_THROWS_AS(r.setCookie("", "v"), std::invalid_argument);
+        CHECK_THROWS_AS(r.setCookie("x y", "v"), std::invalid_argument);
+        CHECK_THROWS_AS(r.setCookie("x", "v", {.path = "/; Domain=evil.example"}), std::invalid_argument);
+        CHECK_THROWS_AS(r.setCookie("x", "v", {.domain = "a.example; Secure"}), std::invalid_argument);
+        CHECK(r.fields.find("Set-Cookie") == r.fields.end());
     }
 }
