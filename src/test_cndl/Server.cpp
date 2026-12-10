@@ -873,3 +873,42 @@ TEST_CASE("auto ping detects dead peers", "[Server][Websocket]") {
         server->server.getDispatcher().removeRoute(route);
     }
 }
+
+TEST_CASE("lingering close", "[Server]") {
+    using namespace std::chrono_literals;
+    SECTION("the rest of a refused upload does not reset the connection") {
+        TestServer server{{.max_body_size = 1024}};
+        Client c{server.port};
+        // the body is refused (413) while the client is still sending it
+        std::atomic<bool> send_failed{false};
+        std::thread writer{[&] {
+            try {
+                c.send("POST /x HTTP/1.1\r\nHost: test\r\nContent-Length: 4000000\r\n\r\n" + std::string(4000000, 'x'));
+            } catch (...) {
+                send_failed = true;
+            }
+        }};
+        auto r = c.read_response();
+        writer.join();
+        REQUIRE(r);
+        CHECK(r->status == 413);
+        CHECK(r->headers["connection"] == "close");
+        CHECK(c.at_eof());
+        CHECK_FALSE(send_failed); // the server drained the upload instead of resetting the connection
+    }
+    SECTION("a client that does not close is dropped after the close timeout") {
+        TestServer server{{.close_timeout = 200ms}};
+        Client c{server.port};
+        c.send(get("/x", "Connection: close\r\n"));
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(c.at_eof());
+        // the client keeps its side open; once the server has closed, sending more data fails
+        bool failed = false;
+        for (int i{0}; i < 20 and not failed; ++i) {
+            std::this_thread::sleep_for(100ms);
+            failed = ::send(c.fd, "x", 1, MSG_NOSIGNAL) < 0;
+        }
+        CHECK(failed);
+    }
+}

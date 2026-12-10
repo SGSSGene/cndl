@@ -8,6 +8,7 @@
 #include <simplyfile/Timer.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -116,10 +117,17 @@ struct ConnectionHandler::Pimpl {
     // only used by handleEvent (which never runs concurrently, see operator())
     bool input_stalled{false}; // in_buf holds input the protocol did not process because of back-pressure
     bool peer_eof{false};      // the peer shut down its sending side
+    // lingering close: everything was sent and the sending side is shut down; input is read and discarded until the
+    // peer closes too (or the grace period ends). Closing right away with unread input (e.g. the rest of an upload
+    // refused with 413) would make the kernel reset the connection, and the peer could lose the response
+    std::atomic<bool> lingering{false};
 
     int armFlags(bool want_out) const {
         // no EPOLLRDHUP: a peer that only shut down its sending side still gets its responses, see the EOF handling
         int flags = EPOLLHUP|EPOLLONESHOT;
+        if (lingering) {
+            return flags|EPOLLIN; // nothing is sent anymore, only input is drained
+        }
         // back-pressure: stop reading (and thus producing responses) while too much output is queued, e.g. for a
         // client that pipelines requests but never reads; reading resumes once the output has drained below it
         if (not input_done and outBufferSize < limits.max_queued_output) {
@@ -328,6 +336,28 @@ struct ConnectionHandler::Pimpl {
         bool want_out = false;
         bool eof = false;
 
+        if (lingering) {
+            if (flags & EPOLLIN) {
+                std::array<std::byte, 4096> discard;
+                for (std::size_t read_total = 0; read_total < limits.max_read_per_event;) {
+                    auto r = ::recv(con, discard.data(), discard.size(), 0);
+                    if (r < 0 and errno == EINTR) {
+                        continue;
+                    }
+                    if (r == 0) {
+                        close(false); // the peer closed too
+                        return;
+                    }
+                    if (r < 0) {
+                        break; // would block; errors are reported by epoll
+                    }
+                    read_total += r;
+                }
+            }
+            epoll.modFD(con, armFlags(false));
+            return;
+        }
+
         if ((flags & EPOLLIN) and protocol and outBufferSize < limits.max_queued_output) {
             // limit how much is read per event; the remainder is picked up when epoll fires again
             for (std::size_t read_total = 0; read_total < limits.max_read_per_event;) {
@@ -402,7 +432,12 @@ struct ConnectionHandler::Pimpl {
             } else if (not protocol and con.valid()) {
                 // everything has been flushed and there is no protocol to pass data to (anymore): we are done
                 // (the protocol could also have changed during the handling of a callback)
-                close(false);
+                if (peer_eof) {
+                    close(false); // all input was read, nothing can be reset
+                } else {
+                    lingering = true;
+                    shutdown(limits.close_timeout); // the grace period bounds the lingering
+                }
             }
         }
 
