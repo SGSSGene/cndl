@@ -42,7 +42,6 @@ struct CookieAttributes {
 
 struct Response {
     using ErrorBodyGenerator = std::function<std::string(int code, std::string_view msg)>;
-    using AfterSentHandler   = unique_func<bool(Response& response)>;
 
     using MessageBody = std::vector<std::byte>;
 
@@ -80,24 +79,6 @@ struct Response {
 
     // with_body=false for responses to HEAD requests: the header (incl. Content-Length) is the same, the body is not sent
     std::vector<std::byte> serialize(bool with_body=true) const;
-};
-
-struct AsyncResponse {
-    struct ChunkSender {
-        using FlushFtor = unique_func<void(std::span<const std::byte>)>;
-        ChunkSender(FlushFtor flushFtor) : flush{std::move(flushFtor)} {
-        }
-
-        template<typename CharT>
-        void operator()(std::span<const CharT> data) {
-            flush(std::as_bytes(data));
-        }
-
-    private:
-        FlushFtor flush;
-    };
-    using HookFtor = unique_func<void(ChunkSender)>;
-    HookFtor hook;
 };
 
 }

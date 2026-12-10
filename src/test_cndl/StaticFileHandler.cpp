@@ -55,6 +55,13 @@ TEST_CASE("StaticFileHandler", "[StaticFileHandler]") {
         CHECK(response->status_code == 200);
         REQUIRE(response->message_body);
         CHECK(response->message_body->size() == 5);
+        CHECK(handler.can_serve_resource("a.txt"));
+    }
+    SECTION("only regular files are served") {
+        std::filesystem::create_directory(dir.path / "sub");
+        CHECK(status_of(handler, "sub") == 404);
+        CHECK_FALSE(handler.can_serve_resource("sub"));
+        CHECK_FALSE(handler.can_serve_resource("missing.txt"));
     }
     SECTION("paths with a NUL are refused") {
         CHECK(status_of(handler, std::string{"a.txt\0.png", 10}) == 404);

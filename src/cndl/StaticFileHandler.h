@@ -15,6 +15,7 @@ struct StaticFileHandler {
     StaticFileHandler(std::filesystem::path base_dir);
 
     OptResponse operator()(Request const& request, std::string const& resource) const;
+    // whether operator() would find the file now (it may still be removed or changed before it is served)
     bool can_serve_resource(std::string const& resource) const;
 private:
     std::filesystem::path base_dir;

@@ -34,6 +34,17 @@ auto safe_join(std::filesystem::path const& base_dir, std::string const& resourc
     return base_dir / rel;
 }
 
+// opens path if it is a regular file
+auto open_regular_file(std::filesystem::path const& path, struct stat& statbuf) -> std::optional<simplyfile::FileDescriptor> {
+    // O_NONBLOCK: opening e.g. a FIFO must not block until a writer appears (it is refused below, only regular files
+    // are served, which ignore O_NONBLOCK)
+    simplyfile::FileDescriptor f{::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC)};
+    if (not f or fstat(f, &statbuf) != 0 or not S_ISREG(statbuf.st_mode)) {
+        return std::nullopt; // e.g. not found, or a directory
+    }
+    return f;
+}
+
 }
 
 StaticFileHandler::StaticFileHandler(std::filesystem::path bd)
@@ -45,19 +56,10 @@ OptResponse StaticFileHandler::operator()(Request const& request, std::string co
     if (not path) {
         throw cndl::Error(404);
     }
-    auto pat = path->native();
-    // O_NONBLOCK: opening e.g. a FIFO must not block until a writer appears (it is refused below, only regular files
-    // are served, which ignore O_NONBLOCK)
-    simplyfile::FileDescriptor f{::open(pat.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC)};
+    struct stat statbuf;
+    auto f = open_regular_file(*path, statbuf);
     if (not f) {
         throw cndl::Error(404);
-    }
-    struct stat statbuf;
-    if (fstat(f, &statbuf) != 0) {
-        throw cndl::Error(500);
-    }
-    if (not S_ISREG(statbuf.st_mode)) {
-        throw cndl::Error(404); // only regular files are served, e.g. not directories
     }
 
     cndl::Response response;
@@ -133,7 +135,7 @@ OptResponse StaticFileHandler::operator()(Request const& request, std::string co
 
     response.message_body.emplace();
     response.message_body->resize(end_offset - start_offset);
-    auto bytes_read = ::pread(f, response.message_body->data(), response.message_body->size(), start_offset);
+    auto bytes_read = ::pread(*f, response.message_body->data(), response.message_body->size(), start_offset);
     if (bytes_read != static_cast<std::int64_t>(response.message_body->size())) {
         throw cndl::Error(500);
     }
@@ -145,17 +147,8 @@ bool StaticFileHandler::can_serve_resource(std::string const& resource) const {
     if (not path) {
         return false;
     }
-    std::error_code ec;
-    if (not std::filesystem::is_regular_file(*path, ec)) {
-        return false; // only regular files are served, e.g. not directories
-    }
-    auto pat = path->native();
-    std::FILE* f = std::fopen(pat.c_str(), "re"); // e: O_CLOEXEC
-    if (not f) {
-        return false;
-    }
-    std::fclose(f);
-    return true;
+    struct stat statbuf;
+    return open_regular_file(*path, statbuf).has_value();
 }
 
 }

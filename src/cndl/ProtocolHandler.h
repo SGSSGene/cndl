@@ -30,6 +30,8 @@ struct ProtocolHandler {
     void setConnectionHandler(ConnectionHandler* new_handler) {
         connection_handler = new_handler;
     }
+    // bytes queued for sending (not yet accepted by the socket); e.g. to throttle a websocket that is sent to faster
+    // than the peer reads
     size_t getOutBufferSize() const;
 protected:
     ConnectionHandler* connection_handler;
