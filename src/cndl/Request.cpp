@@ -128,6 +128,19 @@ std::vector<FieldVal> extractFieldVals(std::string_view str, std::string_view de
     return fields;
 }
 
+namespace {
+// token characters (RFC 9110, 5.6.2)
+bool is_tchar(char c) {
+    return (c >= '0' and c <= '9') or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
+        or std::string_view{"!#$%&'*+-.^_`|~"}.find(c) != std::string_view::npos;
+}
+// control characters (CTL) other than HTAB, incl. CR, LF and NUL: never allowed in a field value (RFC 9110, 5.5)
+bool is_ctl(char c) {
+    auto u = static_cast<unsigned char>(c);
+    return (u < 0x20 and c != '\t') or u == 0x7f;
+}
+}
+
 Request::Header::FieldMap parse_fields(std::string_view fields) {
     Request::Header::FieldMap fields_map;
     std::string_view illegal_chars{" \t\r\n"};
@@ -144,8 +157,12 @@ Request::Header::FieldMap parse_fields(std::string_view fields) {
         }
 
         std::string field_name = to_lower(line.substr(0, colon_idx));
-        if (field_name.find_first_of(illegal_chars) != std::string_view::npos) {
-            throw Error(400, "invalid Request-Line");
+        if (not std::all_of(begin(field_name), end(field_name), is_tchar)) {
+            throw Error(400, "invalid header field name");
+        }
+        // e.g. a bare LF: a proxy that treats it as a line end would see other header fields (request smuggling)
+        if (std::any_of(begin(line) + colon_idx + 1, end(line), is_ctl)) {
+            throw Error(400, "invalid character in header field value");
         }
 
         std::string field_value; // an empty field value is valid (RFC 9110)
@@ -189,10 +206,6 @@ Request::Header parse_header(std::string_view request) {
     auto version = request_line.substr(URL_end+1);
 
     // method = token (RFC 9110, 9.1)
-    auto is_tchar = [](char c) {
-        return (c >= '0' and c <= '9') or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
-            or std::string_view{"!#$%&'*+-.^_`|~"}.find(c) != std::string_view::npos;
-    };
     if (method.empty() or not std::all_of(begin(method), end(method), is_tchar)) {
         throw Error(400, "invalid method");
     }
@@ -205,6 +218,10 @@ Request::Header parse_header(std::string_view request) {
     }
     if (version[5] != '1') {
         throw Error(505, "HTTP version not supported");
+    }
+
+    if (std::any_of(begin(raw_url), end(raw_url), is_ctl) or raw_url.find('\t') != std::string_view::npos) {
+        throw Error(400, "invalid character in request target");
     }
 
     // request-target (RFC 9112, 3.2): origin-form, absolute-form, or asterisk-form (OPTIONS only).

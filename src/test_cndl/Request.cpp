@@ -74,6 +74,24 @@ TEST_CASE("extractFieldVals", "[Request]") {
 }
 
 TEST_CASE("parse_header", "[Request]") {
+    SECTION("control characters and invalid field names are refused") {
+        using namespace std::string_literals;
+        for (auto const& request : {
+                 "GET / HTTP/1.1\r\nHost: h\r\nX: a\nContent-Length: 5\r\n"s, // bare LF
+                 "GET / HTTP/1.1\r\nHost: h\r\nX: a\rb\r\n"s,                  // bare CR
+                 "GET / HTTP/1.1\r\nHost: h\r\nX: a\x01b\r\n"s,
+                 "GET / HTTP/1.1\r\nHost: h\r\nX: a\0b\r\n"s,
+                 "GET / HTTP/1.1\r\nHost: h\r\nX@Y: a\r\n"s,                    // not a token
+                 "GET /a\x01b HTTP/1.1\r\nHost: h\r\n"s,
+                 "GET /a\tb HTTP/1.1\r\nHost: h\r\n"s,
+             }) {
+            CAPTURE(request);
+            CHECK(error_code([&] { cndl::parse_header(request); }) == 400);
+        }
+        // tabs, spaces and non-ASCII bytes are allowed in values
+        auto h = cndl::parse_header("GET / HTTP/1.1\r\nHost: h\r\nX: a\tb c\xc3\xa4\r\n");
+        CHECK(h.fields.find("x")->second == "a\tb c\xc3\xa4");
+    }
     SECTION("a NUL in the path is refused") {
         CHECK_THROWS_AS(cndl::parse_header("GET /a.txt%00.png HTTP/1.1\r\nHost: h\r\n"), cndl::Error);
         // in the query it is only data
