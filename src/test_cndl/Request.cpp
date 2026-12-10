@@ -74,6 +74,11 @@ TEST_CASE("extractFieldVals", "[Request]") {
 }
 
 TEST_CASE("parse_header", "[Request]") {
+    SECTION("a NUL in the path is refused") {
+        CHECK_THROWS_AS(cndl::parse_header("GET /a.txt%00.png HTTP/1.1\r\nHost: h\r\n"), cndl::Error);
+        // in the query it is only data
+        CHECK_NOTHROW(cndl::parse_header("GET /a.txt?x=%00 HTTP/1.1\r\nHost: h\r\n"));
+    }
     auto h = cndl::parse_header("GET /a%20b?x=1&y=a+b HTTP/1.1\r\nHost: localhost\r\nReferer: http://x/%zz\r\nCookie: k=v;\r\nX-Empty:\r\nContent-Length: 5\r\n");
     CHECK(h.method == "GET");
     CHECK(h.resource == "/a b");

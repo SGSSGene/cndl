@@ -232,6 +232,10 @@ Request::Header parse_header(std::string_view request) {
     header.url = url_unescape(raw_url);
     // split off the query before unescaping, an encoded '?' (%3F) belongs to the path
     header.resource = url_unescape(raw_url.substr(0, raw_url.find('?')));
+    if (header.resource.find('\0') != std::string::npos) {
+        // no valid path contains it, and it would end the path for any C api (e.g. "/a.txt%00.png" opening "a.txt")
+        throw Error(400, "NUL in request path");
+    }
     header.version = version;
 
     auto trailer_idx = raw_url.find('?');

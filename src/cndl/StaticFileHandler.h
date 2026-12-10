@@ -8,6 +8,9 @@
 
 namespace cndl {
 
+// serves the regular files below base_dir. Paths that leave base_dir (e.g. with "..") are refused, but symbolic links
+// are followed, also to files outside of base_dir (like most web servers do by default): do not place links in base_dir
+// that point to files which must not be served
 struct StaticFileHandler {
     StaticFileHandler(std::filesystem::path base_dir);
 

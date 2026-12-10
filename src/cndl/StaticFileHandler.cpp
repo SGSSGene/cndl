@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 
+#include <fcntl.h>
 #include <sys/stat.h>
 
 #include <format>
@@ -23,6 +24,9 @@ namespace {
 
 // joins base_dir and resource; returns nullopt if resource would escape base_dir
 auto safe_join(std::filesystem::path const& base_dir, std::string const& resource) -> std::optional<std::filesystem::path> {
+    if (resource.find('\0') != std::string::npos) {
+        return std::nullopt; // would truncate the path at the C api
+    }
     auto rel = std::filesystem::path{resource}.lexically_normal();
     if (rel.has_root_path() or (not rel.empty() and *rel.begin() == "..")) {
         return std::nullopt;
@@ -42,7 +46,9 @@ OptResponse StaticFileHandler::operator()(Request const& request, std::string co
         throw cndl::Error(404);
     }
     auto pat = path->native();
-    simplyfile::FileDescriptor f{::open(pat.c_str(), O_RDONLY)};
+    // O_NONBLOCK: opening e.g. a FIFO must not block until a writer appears (it is refused below, only regular files
+    // are served, which ignore O_NONBLOCK)
+    simplyfile::FileDescriptor f{::open(pat.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC)};
     if (not f) {
         throw cndl::Error(404);
     }
@@ -144,7 +150,7 @@ bool StaticFileHandler::can_serve_resource(std::string const& resource) const {
         return false; // only regular files are served, e.g. not directories
     }
     auto pat = path->native();
-    std::FILE* f = std::fopen(pat.c_str(), "r");
+    std::FILE* f = std::fopen(pat.c_str(), "re"); // e: O_CLOEXEC
     if (not f) {
         return false;
     }
