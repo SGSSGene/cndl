@@ -52,14 +52,7 @@ ProtocolHandler::ProtocolChange connection_upgrade(Request const& request, Conne
         throw Error{400, "websocket upgrades need HTTP/1.1"}; // RFC 6455, 4.2.1
     }
 
-    auto const& fields = header.fields;
-    auto upgrade_type = fields.find("upgrade");
-    if (upgrade_type == fields.end()) {
-        throw Error{400, "bad upgrade"};
-    }
-    if (not ignore_case_cmp(upgrade_type->second, "websocket"sv)) {
-        throw Error{501, "unknown upgrade"};
-    }
+    auto const& fields = header.fields; // offers a websocket upgrade, see onDataReceived
 
     auto websocket_key      = fields.find("sec-websocket-key");
     auto websocket_version  = fields.find("sec-websocket-version");
@@ -218,8 +211,19 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                             return std::holds_alternative<std::string>(v) and ignore_case_cmp(std::get<std::string>(v), token);
                         }) != std::end(split);
                     };
-                    con_upgrade = has_token("upgrade"sv);
-                    con_close   = con_close or has_token("close"sv);
+                    con_close = con_close or has_token("close"sv);
+                    // only websocket upgrades are supported; any other upgrade offer (e.g. h2c from curl --http2)
+                    // is ignored and the request is answered as usual (RFC 9110, 7.8)
+                    if (has_token("upgrade"sv)) {
+                        auto upgrade = processed_header.fields.find("upgrade");
+                        if (upgrade != processed_header.fields.end()) {
+                            auto offers = extractFieldVals(upgrade->second, ","sv);
+                            con_upgrade = std::any_of(begin(offers), end(offers), [](auto const& v) {
+                                return std::holds_alternative<std::string>(v)
+                                       and ignore_case_cmp(std::get<std::string>(v), "websocket"sv);
+                            });
+                        }
+                    }
                 }
                 Request request{std::move(processed_header), std::move(message)};
                 // std::cout << request.header.method << " " << request.header.url << std::endl;

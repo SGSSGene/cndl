@@ -417,6 +417,26 @@ TEST_CASE("websocket upgrade", "[Server]") {
         REQUIRE(r);
         CHECK(r->status == 404);
     }
+    SECTION("an upgrade to another protocol is ignored") {
+        // like curl --http2: the request is answered as usual, over http/1.1
+        c.send(get("/h2", "Connection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\nHTTP2-Settings: AAMAAABkAAQCAAAAAAIAAAAA\r\n"));
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 200);
+        CHECK(r->body == "h2");
+        // and the connection is still usable
+        c.send(get("/again"));
+        r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->body == "again");
+    }
+    SECTION("websocket among several offered upgrades") {
+        c.send("GET /ws HTTP/1.1\r\nHost: test\r\nUpgrade: h2c, WebSocket\r\nConnection: keep-alive, Upgrade\r\n"
+               "Sec-WebSocket-Key: "s + ws_key + "\r\nSec-WebSocket-Version: 13\r\n\r\n");
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 101);
+    }
 }
 
 TEST_CASE("websocket framing", "[Server][Websocket]") {
