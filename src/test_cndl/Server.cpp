@@ -1582,3 +1582,39 @@ TEST_CASE("after-sent callbacks are not called once the websocket is closed", "[
     CHECK(handler.calls == 0);
     server->server.getDispatcher().removeRoute(route);
 }
+
+TEST_CASE("very large auto ping values mean never", "[Server][Websocket]") {
+    using namespace std::chrono_literals;
+    struct Pinging : cndl::WebsocketHandler {
+        std::chrono::milliseconds interval{};
+        void onOpen(cndl::Request const&, cndl::Websocket& ws) {
+            ws.setAutoPing(interval, std::chrono::milliseconds::max());
+        }
+        void onMessage(cndl::Websocket& ws, AnyMessage message) override {
+            ws.send(message);
+        }
+    };
+    Pinging handler; // outlives the server
+    // a huge timeout with a ping that is due soon, and a huge interval
+    handler.interval = GENERATE(std::chrono::milliseconds{20}, std::chrono::milliseconds::max());
+    CAPTURE(handler.interval.count());
+    auto server = std::make_unique<TestServer>();
+    cndl::WSRoute<Pinging> route{std::regex{"/pinging"}, handler};
+    server->server.getDispatcher().addRoute(route);
+    Client c{server->port};
+    c.send(upgrade_request(ws_key, "/pinging"));
+    auto r = c.read_response();
+    REQUIRE(r);
+    REQUIRE(r->status == 101);
+
+    std::this_thread::sleep_for(100ms); // the ping is not answered
+    c.send(frame(op_text, "still open"));
+    auto reply = read_frame(c);
+    if (reply and reply->payload == "ping?") {
+        reply = read_frame(c);
+    }
+    REQUIRE(reply);
+    CHECK(reply->opcode == op_text);
+    CHECK(reply->payload == "still open");
+    server->server.getDispatcher().removeRoute(route);
+}

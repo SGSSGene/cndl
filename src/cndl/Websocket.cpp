@@ -5,6 +5,7 @@
 #include "ConnectionHandler.h"
 #include "overloaded.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <stdexcept>
@@ -466,6 +467,11 @@ bool Websocket::sendClose(BinMessage payload) {
 void Websocket::setAutoPing(std::chrono::milliseconds ping_interval, std::chrono::milliseconds timeout) {
     auto& loop = connection_handler->getIOLoop();
     stopAutoPing();
+
+    // like Server::setLimits: "never" (e.g. milliseconds::max()) would overflow in the finer units of the timers
+    constexpr std::chrono::milliseconds longest = std::chrono::years{10};
+    ping_interval = std::min(ping_interval, longest);
+    timeout       = std::min(timeout, longest);
 
     // the callbacks only capture the shared state, never `this` directly
     auto state = std::make_shared<PingTimers>();
