@@ -20,14 +20,21 @@ jobs:
           - name: debug + sanitizers
             build_type: Debug
             cxx_flags: "-fsanitize=address,undefined -fno-omit-frame-pointer"
+          - name: debug + thread sanitizer
+            build_type: Debug
+            cxx_flags: "-fsanitize=thread -O1"
     env:
       CPM_SOURCE_CACHE: ${{ github.workspace }}/.cpm-cache
     steps:
       - uses: actions/checkout@v4
+      - name: Allow ThreadSanitizer's memory layout
+        # TSan does not work with the 32 random mmap bits of current Ubuntu kernels
+        if: contains(matrix.cxx_flags, 'thread')
+        run: sudo sysctl vm.mmap_rnd_bits=28
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y g++-14 libssl-dev
+          sudo apt-get install -y g++-14
       - name: Cache dependencies
         uses: actions/cache@v4
         with:
@@ -42,4 +49,7 @@ jobs:
       - name: Build
         run: cmake --build build -j "$(nproc)"
       - name: Test
+        env:
+          # any data race fails the tests
+          TSAN_OPTIONS: halt_on_error=1
         run: ctest --test-dir build --output-on-failure

@@ -64,7 +64,7 @@ int main() {
 
 ## Building and testing
 
-Requirements: CMake 3.30 or newer, a C++20 compiler with `std::format` (e.g. GCC 14), and OpenSSL (libcrypto).
+Requirements: CMake 3.30 or newer, a C++20 compiler with `std::format` (e.g. GCC 14).
 The other dependencies ([simplyfile](https://github.com/SGSSGene/simplyfile), and Catch2 for the tests) are
 fetched by CMake via CPM.
 

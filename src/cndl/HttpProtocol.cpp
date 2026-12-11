@@ -5,6 +5,7 @@
 #include "Dispatcher.h"
 #include "overloaded.h"
 #include "base64.h"
+#include "sha1.h"
 
 #include <simplyfile/socket/Socket.h>
 #include <simplyfile/Epoll.h>
@@ -13,7 +14,6 @@
 #include <iostream>
 #include <span>
 
-#include <openssl/sha.h>
 
 namespace cndl {
 
@@ -71,9 +71,7 @@ ProtocolHandler::ProtocolChange connection_upgrade(Request const& request, Conne
     }
 
 
-    std::array<std::byte, 20> hash;
-    std::string combined = websocket_key->second + std::string{magic_ws_guid};
-    SHA1(reinterpret_cast<std::uint8_t const*>(combined.data()), combined.size(), reinterpret_cast<std::uint8_t*>(hash.data()));
+    auto const hash = cndl::sha1(websocket_key->second + std::string{magic_ws_guid});
 
     Response response;
     response.status_code = 101;

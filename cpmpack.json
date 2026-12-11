@@ -14,8 +14,7 @@
       "test_header": true,
       "language": "cxx_std_20",
       "dependencies": [
-        "simplyfile::simplyfile",
-        "OpenSSL::Crypto"
+        "simplyfile::simplyfile"
       ]
     },
     {

@@ -8,8 +8,6 @@ project(cndl
     HOMEPAGE_URL https://github.com/nerdmaennchen/cndl
 )
 
-find_package(OpenSSL REQUIRED COMPONENTS Crypto)
-
 include(cmake/CPM.cmake)
 CPMAddPackage("gh:SGSSGene/cpmpack@1.1.4")
 loadCPMPack("${CMAKE_CURRENT_SOURCE_DIR}/cpmpack.json")
