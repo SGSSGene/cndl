@@ -41,10 +41,23 @@ TEST_CASE("HTTP dates", "[DateStrHelper]") {
         CHECK(cndl::mkdatestr(tm) == date);
     }
 
+    SECTION("the obsolete formats are accepted") {
+        for (auto old : {"Sunday, 06-Nov-94 08:49:37 GMT", "Sun Nov  6 08:49:37 1994", "Sun Nov 06 08:49:37 1994"}) {
+            auto tm = cndl::parsedatestr(old);
+            REQUIRE(tm);
+            CHECK(timegm(&*tm) == ts.tv_sec);
+        }
+        // a two digit year that is not far in the future stays in this century
+        auto tm = cndl::parsedatestr("Wednesday, 01-Jan-25 00:00:00 GMT");
+        REQUIRE(tm);
+        CHECK(tm->tm_year + 1900 == 2025);
+    }
+
     SECTION("invalid dates") {
         for (auto bad : {"", "garbage", "Sun, 06 Nov 1994 08:49:37 UTC", "Son, 06 Nov 1994 08:49:37 GMT",
                          "Sun, 06 Nob 1994 08:49:37 GMT", "Sun, 32 Nov 1994 08:49:37 GMT", "Sun, 06 Nov 1994 24:49:37 GMT",
-                         "Sun, -6 Nov 1994 08:49:37 GMT", "Sunday, 06-Nov-94 08:49:37 GMT", "Sun Nov  6 08:49:37 1994"}) {
+                         "Sun, -6 Nov 1994 08:49:37 GMT", "Sun, 06-Nov-94 08:49:37 GMT", "Sunday, 06-Nov-9x 08:49:37 GMT",
+                         "Sunday, 06-Nov-94 08:49:37 UTC", "Sun Nov  x 08:49:37 1994", "Sun Nov  6 08:49:37 19x4"}) {
             CHECK_FALSE(cndl::parsedatestr(bad));
         }
     }
