@@ -25,7 +25,10 @@ struct Request {
 
         std::string method;
         std::string resource;    // the path for the resource (excl. parameters)
-        std::string url;         // the requested URL (incl. parameters)
+        // the requested URL (incl. parameters), percent-decoded as a whole, e.g. for display. Do not parse it: an
+        // encoded delimiter (%3F, %26, %3D) looks like a real one, use resource and url_args instead. It may contain
+        // any byte, incl. NUL and line breaks: escape it before logging
+        std::string url;
         std::string version;
 
         std::map<std::string, std::string> cookies;
