@@ -9,7 +9,6 @@
 #include <filesystem>
 #include <limits>
 #include <optional>
-#include <regex>
 #include <string>
 #include <string_view>
 
@@ -43,6 +42,28 @@ auto open_regular_file(std::filesystem::path const& path, struct stat& statbuf) 
         return std::nullopt; // e.g. not found, or a directory
     }
     return f;
+}
+
+// splits "bytes=<digits>-<digits>" (either number may be empty) into the two numbers; nullopt for anything else.
+// Not with std::regex: it (libstdc++ up to GCC 15) overflows the stack for long values
+auto split_range(std::string_view value) -> std::optional<std::pair<std::string_view, std::string_view>> {
+    constexpr std::string_view unit{"bytes="};
+    if (not value.starts_with(unit)) {
+        return std::nullopt;
+    }
+    value.remove_prefix(unit.size());
+    auto const dash = value.find('-');
+    if (dash == std::string_view::npos) {
+        return std::nullopt;
+    }
+    auto const first = value.substr(0, dash);
+    auto const last  = value.substr(dash + 1);
+    constexpr std::string_view digits{"0123456789"};
+    if (first.find_first_not_of(digits) != std::string_view::npos
+        or last.find_first_not_of(digits) != std::string_view::npos) {
+        return std::nullopt;
+    }
+    return std::pair{first, last};
 }
 
 }
@@ -81,15 +102,12 @@ OptResponse StaticFileHandler::operator()(Request const& request, std::string co
     std::size_t end_offset   = statbuf.st_size;
     auto [it, end] = request.header.fields.equal_range("range");
     for (; it != end; ++it) {
-        auto const& val = it->second;
-        const std::regex reg{R"(bytes=(\d*)-(\d*))"};
-        std::smatch match;
-        if (std::regex_match(val, match, reg)) {
+        if (auto const range = split_range(it->second)) {
+            auto const [first_str, last_str] = *range;
             std::size_t const file_size = statbuf.st_size;
             // numbers too large for size_t are clamped, they are beyond the end of any file anyway
-            auto to_number = [](auto const& sub_match) {
+            auto to_number = [](std::string_view str) {
                 std::size_t value{};
-                auto str = sub_match.str();
                 if (std::from_chars(str.data(), str.data() + str.size(), value).ec != std::errc{}) {
                     value = std::numeric_limits<std::size_t>::max();
                 }
@@ -97,17 +115,17 @@ OptResponse StaticFileHandler::operator()(Request const& request, std::string co
             };
             std::size_t first{};
             std::size_t end_excl{file_size};
-            if (match[1].length()) { // bytes=first-[last], last is inclusive
-                first = to_number(match[1]);
-                if (match[2].length()) {
-                    auto last = to_number(match[2]);
+            if (not first_str.empty()) { // bytes=first-[last], last is inclusive
+                first = to_number(first_str);
+                if (not last_str.empty()) {
+                    auto last = to_number(last_str);
                     if (last < first) {
                         break; // invalid range: ignore the header and serve the whole file
                     }
                     end_excl = std::min(file_size, last == std::numeric_limits<std::size_t>::max() ? last : last + 1);
                 }
-            } else if (match[2].length()) { // bytes=-suffix_length
-                auto suffix_length = to_number(match[2]);
+            } else if (not last_str.empty()) { // bytes=-suffix_length
+                auto suffix_length = to_number(last_str);
                 first = suffix_length == 0 ? file_size // an empty suffix is not satisfiable
                                            : file_size - std::min(file_size, suffix_length);
             } else {

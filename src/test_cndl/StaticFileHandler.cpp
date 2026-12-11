@@ -73,6 +73,33 @@ TEST_CASE("StaticFileHandler", "[StaticFileHandler]") {
             CHECK(std::string{reinterpret_cast<char const*>(serialized.data()), serialized.size()}.contains("Content-Length: 2\r\n"));
         }
     }
+    SECTION("range forms") {
+        auto get = [&](std::string const& range) {
+            cndl::Request request;
+            request.header.method = "GET";
+            request.header.fields.emplace("range", range);
+            auto response = handler(request, "a.txt");
+            REQUIRE(response);
+            return std::pair{response->status_code, response->message_body ? response->message_body->size() : 0};
+        };
+        CHECK(get("bytes=1-") == std::pair{206, std::size_t{4}});
+        CHECK(get("bytes=-2") == std::pair{206, std::size_t{2}});
+        CHECK(get("bytes=0-99999999999999999999999") == std::pair{200, std::size_t{5}});
+        CHECK(get("bytes=5-") == std::pair{416, std::size_t{0}});
+        // invalid or unsupported ranges are ignored
+        for (std::string bad : {"bytes=-", "bytes=2-1", "bytes=1", "bytes=a-2", "bytes=1-2,3-4", "bytes=1--2", "items=1-2"}) {
+            CAPTURE(bad);
+            CHECK(get(bad) == std::pair{200, std::size_t{5}});
+        }
+    }
+    SECTION("a very long range does not overflow the stack") {
+        cndl::Request request;
+        request.header.method = "GET";
+        request.header.fields.emplace("range", "bytes=" + std::string(60 * 1024, '1') + "-");
+        // on its own thread, like the IO threads that handle requests
+        auto status = std::async(std::launch::async, [&] { return handler(request, "a.txt")->status_code; });
+        CHECK(status.get() == 416);
+    }
     SECTION("only regular files are served") {
         std::filesystem::create_directory(dir.path / "sub");
         CHECK(status_of(handler, "sub") == 404);
