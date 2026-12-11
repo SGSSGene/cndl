@@ -6,6 +6,7 @@
 
 #include <simplyfile/Timer.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <list>
@@ -181,8 +182,14 @@ void Server::setLimits(Limits const& limits) {
         or limits.idle_timeout <= 0ms or limits.request_timeout <= 0ms or limits.close_timeout <= 0ms) {
         throw std::invalid_argument("limits and timeouts must be positive");
     }
+    // "no timeout" (e.g. milliseconds::max()) would overflow when converted to the finer units of the timers
+    constexpr std::chrono::milliseconds longest = std::chrono::years{10};
+    auto clamped = limits;
+    clamped.idle_timeout    = std::min(clamped.idle_timeout, longest);
+    clamped.request_timeout = std::min(clamped.request_timeout, longest);
+    clamped.close_timeout   = std::min(clamped.close_timeout, longest);
     std::lock_guard lock{pimpl->limits_mutex};
-    pimpl->limits = limits;
+    pimpl->limits = clamped;
 }
 
 Limits Server::getLimits() const {

@@ -18,6 +18,7 @@ struct Limits {
     std::size_t max_read_per_event = 64 * 1024;        // read from one connection at a time, for fairness
     std::size_t max_queued_output  = 1024 * 1024;      // reading pauses while this much output is queued
 
+    // timeouts are capped at 10 years by setLimits (milliseconds::max() may be used for "none").
     // http connections are closed after idle_timeout without any traffic, or after request_timeout without
     // sending anything back (e.g. a slowly sent request); checked every idle_timeout/2, so they may take up to that
     // much longer. Websockets use idle_timeout for TCP keepalive instead (a peer that is gone is detected after about

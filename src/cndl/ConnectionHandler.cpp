@@ -11,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <limits>
 #include <mutex>
 #include <utility>
 #include <netinet/in.h>
@@ -162,7 +163,8 @@ struct ConnectionHandler::Pimpl {
         // checked every idle_timeout/2 (with the defaults: after 60-90s, or after 5-5.5min)
         auto tick = std::max(limits.idle_timeout / 2, std::chrono::milliseconds{1});
         auto ticks = [&](std::chrono::milliseconds timeout) {
-            return std::max(1, static_cast<int>((timeout + tick - std::chrono::milliseconds{1}) / tick));
+            auto const count = (timeout + tick - std::chrono::milliseconds{1}) / tick; // may not fit into an int
+            return static_cast<int>(std::clamp<decltype(count)>(count, 1, std::numeric_limits<int>::max()));
         };
         startIdleGuard(tick, ticks(limits.idle_timeout), ticks(limits.request_timeout), false);
     }

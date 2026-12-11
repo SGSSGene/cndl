@@ -1416,3 +1416,29 @@ TEST_CASE("a handler may close the connection", "[Server]") {
     CHECK(calls == 1);
     server->server.getDispatcher().removeRoute(route);
 }
+
+TEST_CASE("very large timeouts mean no timeout", "[Server]") {
+    using namespace std::chrono_literals;
+    constexpr auto none = std::chrono::milliseconds::max();
+    cndl::Limits limits;
+    SECTION("all of them") {
+        limits.idle_timeout = limits.request_timeout = limits.close_timeout = none;
+    }
+    SECTION("the request timeout, with a short idle timeout") { // many ticks
+        limits.idle_timeout    = 100ms;
+        limits.request_timeout = none;
+    }
+    TestServer server{limits};
+    CHECK(server.server.getLimits().request_timeout < none);
+    Client c{server.port};
+    // sent slowly (but never idle), longer than several ticks
+    auto const request = get("/a");
+    for (std::size_t i{0}; i < 6; ++i) {
+        c.send(request.substr(i, 1));
+        std::this_thread::sleep_for(50ms);
+    }
+    c.send(request.substr(6));
+    auto r = c.read_response();
+    REQUIRE(r);
+    CHECK(r->body == "a");
+}
