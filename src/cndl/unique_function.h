@@ -16,7 +16,8 @@ private:
     };
 
     template <typename Functor> struct TypedPimpl : PimplBase {
-        Functor ftor;
+        // mutable: e.g. mutable lambdas can be held. Like any state of a handler, theirs is not synchronized
+        mutable Functor ftor;
         TypedPimpl(Functor _ftor) : ftor{std::move(_ftor)} {}
         Res invoke(Args &&... args) const override {
             return ftor(std::forward<Args>(args)...);

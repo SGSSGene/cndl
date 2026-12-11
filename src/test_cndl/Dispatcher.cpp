@@ -35,6 +35,20 @@ TEST_CASE("500 responses use the configured error body generator", "[Dispatcher]
     CHECK(body(response) == "custom 500");
 }
 
+TEST_CASE("a route handler may be a mutable lambda", "[Dispatcher]") {
+    cndl::Dispatcher dispatcher;
+    cndl::Route counting{std::regex{"/count"}, [n = 0](cndl::Request const&) mutable -> cndl::OptResponse {
+        return cndl::Response{std::to_string(++n)};
+    }};
+    dispatcher.addRoute(counting);
+
+    cndl::Request request;
+    request.header.method   = "GET";
+    request.header.resource = "/count";
+    CHECK(body(dispatcher.route(request)) == "1");
+    CHECK(body(dispatcher.route(request)) == "2");
+}
+
 namespace {
 cndl::Request ws_request(std::string resource) {
     cndl::Request request;
