@@ -129,6 +129,11 @@ template <typename Functor,
           typename Signature = typename detail::function_guide_helper<
               decltype(&Functor::operator())>::type>
 Route(std::regex, Functor, RouteBase::Options={})->Route<Signature>;
+// the pattern as a string (std::regex is not constructed implicitly, so the guide above does not take it)
+template <typename Functor,
+          typename Signature = typename detail::function_guide_helper<
+              decltype(&Functor::operator())>::type>
+Route(std::string, Functor, RouteBase::Options={})->Route<Signature>;
 
 template <typename T>
 struct GlobalRoute;

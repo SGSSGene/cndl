@@ -35,7 +35,7 @@ struct Request {
         FieldMap fields;
         FieldMap url_args;
 
-        BodyArgMap body_args;    // arguments that were passed via multipart/*
+        BodyArgMap body_args;    // arguments that were passed via multipart/form-data
 
         std::size_t content_length{0};
     };

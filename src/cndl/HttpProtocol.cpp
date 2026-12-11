@@ -46,6 +46,13 @@ bool has_list_token(FieldMap const& fields, std::string const& name, std::string
     });
 }
 
+// only websocket upgrades are supported; any other upgrade offer (e.g. h2c from curl --http2) is ignored and the
+// request is answered as usual (RFC 9110, 7.8)
+bool offers_websocket(Request::Header::FieldMap const& fields) {
+    return has_list_token(fields, "connection", "upgrade"sv, ",;"sv)
+           and has_list_token(fields, "upgrade", "websocket"sv, ","sv);
+}
+
 // con_close: the client asked to close the connection, which then ends if the upgrade is refused
 ProtocolHandler::ProtocolChange connection_upgrade(Request const& request, ConnectionHandler& handler, bool con_close) {
     auto const& header = request.header;
@@ -184,9 +191,9 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                     auto expect = header->fields.find("expect");
                     if (expect != header->fields.end() and ignore_case_cmp(expect->second, "100-continue"sv)
                         and header->version != "HTTP/1.0" and received.size() < header->content_length) {
-                        // a request no route takes is refused right away, before the client sends the body (upgrades
-                        // are not routed by the http routes, they are checked once the request is complete)
-                        if (not header->fields.contains("upgrade")) {
+                        // a request no route takes is refused right away, before the client sends the body (websocket
+                        // upgrades are not routed by the http routes, they are checked once the request is complete)
+                        if (not offers_websocket(header->fields)) {
                             if (auto refusal = dispatcher.refuse(Request{*header, {}})) {
                                 bool const head = header->method == "HEAD";
                                 header.reset();
@@ -221,12 +228,10 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                 auto enctype = processed_header.fields.find("content-type");
                 if (enctype != processed_header.fields.end()) {
                     auto split = extractFieldVals(enctype->second);
-                    if (split.empty()) {
-                        throw Error(400, "content-type must be defined");
-                    }
                     // media types and parameter names are case-insensitive (RFC 9110, 8.3.1), the boundary value is not
-                    if (std::holds_alternative<std::string>(split[0])
-                        and ignore_case_cmp(std::string_view{std::get<std::string>(split[0])}.substr(0, 10), "multipart/"sv)) {
+                    // only form data is parsed, other multipart types (e.g. mixed) are left to the handler
+                    if (not split.empty() and std::holds_alternative<std::string>(split[0])
+                        and ignore_case_cmp(std::get<std::string>(split[0]), "multipart/form-data"sv)) {
                         if (split.size() < 2) {
                             throw Error(400, "content-type: multipart requires a boundary");
                         }
@@ -252,10 +257,7 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
 
                 auto const& fields = processed_header.fields;
                 bool con_close = close_requested;
-                // only websocket upgrades are supported; any other upgrade offer (e.g. h2c from curl --http2)
-                // is ignored and the request is answered as usual (RFC 9110, 7.8)
-                bool const con_upgrade = has_list_token(fields, "connection", "upgrade"sv, ",;"sv)
-                                         and has_list_token(fields, "upgrade", "websocket"sv, ","sv);
+                bool const con_upgrade = offers_websocket(fields);
                 Request request{std::move(processed_header), std::move(message)};
                 if (con_upgrade) {
                     // an empty protocol change: answered with an http error, the connection keeps speaking http

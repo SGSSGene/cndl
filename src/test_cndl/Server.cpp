@@ -1707,3 +1707,31 @@ TEST_CASE("a handler may take longer than the timeouts", "[Server]") {
     CHECK(c.at_eof()); // the timeouts apply again afterwards
     server->server.getDispatcher().removeRoute(route);
 }
+
+TEST_CASE("content types and upgrade offers that are left alone", "[Server]") {
+    TestServer server;
+    Client c{server.port};
+
+    SECTION("an empty Content-Type") {
+        c.send(get("/a", "Content-Type:\r\n"));
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 200);
+    }
+    SECTION("a multipart body that is no form data goes to the handler as is") {
+        std::string const body = "--b\r\nContent-Type: text/plain\r\n\r\nhi\r\n--b--\r\n";
+        c.send("POST /x HTTP/1.1\r\nHost: test\r\nContent-Type: multipart/mixed; boundary=b\r\nContent-Length: "
+               + std::to_string(body.size()) + "\r\n\r\n" + body);
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 200);
+        CHECK(r->body == "x:" + body);
+    }
+    SECTION("an unroutable request offering another upgrade is refused before its body") {
+        c.send("POST /not/routed HTTP/1.1\r\nHost: test\r\nConnection: Upgrade\r\nUpgrade: h2c\r\n"
+               "Expect: 100-continue\r\nContent-Length: 2\r\n\r\n");
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 404);
+    }
+}

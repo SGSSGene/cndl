@@ -53,6 +53,15 @@ TEST_CASE("the response of a handler is not copied", "[Dispatcher]") {
     CHECK(response.message_body->data() == body_data);
 }
 
+TEST_CASE("the parameter types of a route are deduced for all kinds of patterns", "[Dispatcher]") {
+    auto handler = [](cndl::Request const&) -> cndl::OptResponse { return std::nullopt; };
+    cndl::Route from_literal{"/a", handler};
+    cndl::Route from_string{std::string{"/a"}, handler};
+    cndl::Route from_regex{std::regex{"/a"}, handler, {.methods={"POST"}}};
+    STATIC_CHECK(std::is_same_v<decltype(from_literal), decltype(from_regex)>);
+    STATIC_CHECK(std::is_same_v<decltype(from_string), decltype(from_regex)>);
+}
+
 TEST_CASE("a route handler may be a mutable lambda", "[Dispatcher]") {
     cndl::Dispatcher dispatcher;
     cndl::Route counting{std::regex{"/count"}, [n = 0](cndl::Request const&) mutable -> cndl::OptResponse {

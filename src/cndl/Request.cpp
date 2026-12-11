@@ -336,6 +336,25 @@ Request::Header parse_header(std::string_view request) {
 }
 
 
+namespace {
+// browsers send backslashes in names and file names literally (e.g. "C:\dir"), other clients escape them and quotes
+// with a backslash: only \\ and \" are taken as escapes. The other backslashes are doubled, for extractFieldVals
+std::string keep_literal_backslashes(std::string_view value) {
+    std::string result;
+    for (std::size_t i{0}; i < value.size(); ++i) {
+        result += value[i];
+        if (value[i] == '\\') {
+            if (i + 1 < value.size() and (value[i+1] == '\\' or value[i+1] == '"')) {
+                result += value[++i];
+            } else {
+                result += '\\';
+            }
+        }
+    }
+    return result;
+}
+}
+
 Request::Header::BodyArgMap readMultipartBody(std::string_view body, std::string_view boundary) {
     using namespace std::string_view_literals;
     Request::Header::BodyArgMap body_args;
@@ -376,7 +395,7 @@ Request::Header::BodyArgMap readMultipartBody(std::string_view body, std::string
             throw Error(400, "missing content-disposition header in multipart body");
         }
 
-        auto cd_split = extractFieldVals(cd_it->second);
+        auto cd_split = extractFieldVals(keep_literal_backslashes(cd_it->second));
         auto name_it = std::find_if(begin(cd_split), end(cd_split), [](FieldVal const& fv){
             // parameter names are case-insensitive (RFC 9110, 5.6.6)
             return std::holds_alternative<KV_Pair>(fv) and to_lower(std::get<KV_Pair>(fv).first) == "name";
