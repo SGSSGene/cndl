@@ -110,8 +110,10 @@ Change them with `server.setLimits(...)`; they apply to connections accepted aft
   destroying them. Set the error page generator with `server.getDispatcher().setErrorBodyGenerator(...)` (also while
   serving); do not assign a new `Dispatcher` to a `Server`'s.
 - **Routes**: `removeRoute()` waits until running handlers of that route have returned, so a route may be destroyed
-  right after it; a route may also remove itself from within its own handler. A `WebsocketHandler` given to a
-  `WSRoute` must outlive the websockets it handles, unless it is passed to `Websocket::setHandler` as a
+  right after it. A route may also remove itself from within its own handler (or `canOpen`/`onOpen`), but then
+  `removeRoute()` does not wait, not even for other threads running the same route: do not destroy it there. Before
+  destroying it later, call `removeRoute()` again from outside its handlers, which waits. A `WebsocketHandler` given
+  to a `WSRoute` must outlive the websockets it handles, unless it is passed to `Websocket::setHandler` as a
   `std::shared_ptr`.
 
 A slightly more elaborate example can be found [here](https://github.com/nerdmaennchen/cndl/blob/demo/src/demo.cpp).

@@ -49,6 +49,40 @@ TEST_CASE("a route handler may be a mutable lambda", "[Dispatcher]") {
     CHECK(body(dispatcher.route(request)) == "2");
 }
 
+TEST_CASE("after a route removed itself, removeRoute from outside waits for its other invocations", "[Dispatcher]") {
+    cndl::Dispatcher dispatcher;
+    std::promise<void> blocked, release;
+    auto released = release.get_future().share();
+    cndl::Route<cndl::OptResponse(cndl::Request const&, std::string)>* self{};
+    cndl::Route<cndl::OptResponse(cndl::Request const&, std::string)> route{std::regex{"/(.*)"},
+        [&](cndl::Request const&, std::string what) -> cndl::OptResponse {
+            if (what == "block") {
+                blocked.set_value();
+                released.wait();
+            } else {
+                dispatcher.removeRoute(*self); // returns although the other invocation is still running
+            }
+            return cndl::Response{};
+        }};
+    self = &route;
+    dispatcher.addRoute(route);
+    auto call = [&](std::string resource) {
+        cndl::Request request;
+        request.header.method   = "GET";
+        request.header.resource = std::move(resource);
+        return dispatcher.route(request).status_code;
+    };
+    auto blocking = std::async(std::launch::async, call, "/block");
+    blocked.get_future().wait();
+    CHECK(call("/remove") == 200);
+
+    auto removal = std::async(std::launch::async, [&] { dispatcher.removeRoute(route); });
+    CHECK(removal.wait_for(std::chrono::milliseconds{100}) == std::future_status::timeout);
+    release.set_value();
+    CHECK(removal.wait_for(std::chrono::seconds{5}) == std::future_status::ready);
+    CHECK(blocking.get() == 200);
+}
+
 namespace detection {
 struct None : cndl::WebsocketHandler {};
 struct Public : cndl::WebsocketHandler {

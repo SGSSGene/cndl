@@ -32,6 +32,9 @@ struct Dispatcher {
     void routeWS(Request const& request, unique_func<void(WSRouteBase&)> on_accept);
 
     void addRoute(RouteBase& r);
+    // removeRoute waits until running invocations of the route have returned, then it may be destroyed. Not so when
+    // called from within the route itself (handler, canOpen, onOpen): it does not wait then, also not for other
+    // threads running it. Call it again from outside (also for a removed route) to wait before destroying the route
     void removeRoute(RouteBase& r);
 
     void addRoute(WSRouteBase& r);
