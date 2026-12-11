@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 #include <catch2/catch_all.hpp>
+#include <cndl/DateStrHelper.h>
 #include <cndl/Response.h>
 
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -26,12 +28,43 @@ TEST_CASE("Content-Type only on responses that may have a body", "[Response]") {
 
 TEST_CASE("a response without its body keeps the Content-Length", "[Response]") {
     cndl::Response r{std::string_view{"hello"}};
+    r.fields.emplace("Date", "Sun, 06 Nov 1994 08:49:37 GMT"); // fixed, else both may differ in the generated one
     auto full = serialize(r);
     auto head = serialize(r, false);
     CHECK(full.ends_with("\r\n\r\nhello"));
     CHECK(head.ends_with("\r\n\r\n"));
     CHECK(head.find("Content-Length: 5\r\n") != std::string::npos);
     CHECK(full == head + "hello");
+}
+
+TEST_CASE("a Date header is sent", "[Response]") {
+    auto date_of = [](std::string const& s) -> std::optional<std::string> {
+        auto pos = s.find("\r\nDate: ");
+        if (pos == std::string::npos) {
+            return std::nullopt;
+        }
+        pos += 8;
+        return s.substr(pos, s.find("\r\n", pos) - pos);
+    };
+    for (int code : {200, 304, 404, 500}) {
+        cndl::Response r;
+        r.status_code = code;
+        auto date = date_of(serialize(r));
+        REQUIRE(date);
+        CHECK(cndl::parsedatestr(*date)); // an IMF-fixdate
+    }
+    SECTION("not for 1xx") {
+        cndl::Response r;
+        r.status_code = 101;
+        CHECK_FALSE(date_of(serialize(r)));
+    }
+    SECTION("the handler's own Date is kept") {
+        cndl::Response r;
+        r.fields.emplace("date", "Sun, 06 Nov 1994 08:49:37 GMT");
+        auto s = serialize(r);
+        CHECK(date_of(s) == std::nullopt); // only the handler's (lower case) field, no generated one
+        CHECK(s.find("\r\ndate: Sun, 06 Nov 1994 08:49:37 GMT\r\n") != std::string::npos);
+    }
 }
 
 TEST_CASE("header names are case-insensitive", "[Response]") {

@@ -327,6 +327,15 @@ std::vector<std::byte> Response::serialize(bool with_body) const {
         append_str(serialized, "\r\n"sv);
     }
 
+    if (status_code >= 200 and fields.find("Date") == fields.end()) {
+        // an origin server with a clock must send it (RFC 9110, 6.6.1; optional for 1xx)
+        struct timespec now{};
+        clock_gettime(CLOCK_REALTIME, &now);
+        append_str(serialized, "Date: "sv);
+        append_str(serialized, mkdatestr(now));
+        append_str(serialized, "\r\n"sv);
+    }
+
     if (may_have_body and fields.find("Content-Length") == fields.end()) {
         // without a Content-Length a keep-alive client would wait for the body until the connection closes
         append_str(serialized, "Content-Length: "sv);
