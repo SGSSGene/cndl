@@ -1533,3 +1533,52 @@ TEST_CASE("errors before the request is complete respect HEAD and Connection: cl
         CHECK(c.at_eof());
     }
 }
+
+TEST_CASE("after-sent callbacks are not called once the websocket is closed", "[Server][Websocket]") {
+    static constexpr std::size_t size = 8 * 1024 * 1024; // more than the socket buffers hold: stays queued
+    struct SendBig : cndl::WebsocketHandler {
+        std::atomic<int> calls{0};
+        std::atomic<bool> closed{false};
+        void onOpen(cndl::Request const&, cndl::Websocket&) {}
+        void onMessage(cndl::Websocket& ws, AnyMessage message) override {
+            std::string const big(size, 'x');
+            bool const close = std::get<TextMessage>(message) == "send and close";
+            ws.send(TextMessage{big}, [this, &ws] {
+                ++calls;
+                ws.send(TextMessage{"next"}); // the websocket is gone by now if the client closed it
+            });
+            if (close) {
+                ws.close();
+            }
+        }
+        void onClose(cndl::Websocket&) override {
+            closed = true;
+        }
+    };
+    SendBig handler; // outlives the server
+    auto server = std::make_unique<TestServer>();
+    cndl::WSRoute<SendBig> route{std::regex{"/big"}, handler};
+    server->server.getDispatcher().addRoute(route);
+    Client c{server->port, 4096};
+    c.send(upgrade_request(ws_key, "/big"));
+    auto r = c.read_response();
+    REQUIRE(r);
+    REQUIRE(r->status == 101);
+
+    bool const client_closes = GENERATE(true, false);
+    CAPTURE(client_closes);
+    c.send(frame(op_text, client_closes ? "send" : "send and close"));
+    if (client_closes) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{50});
+        c.send(frame(op_close, "\x03\xe8"));
+    }
+    auto message = read_frame(c); // the queued message is still sent as a whole
+    REQUIRE(message);
+    CHECK(message->payload.size() == size);
+    auto close = read_frame(c);
+    REQUIRE(close);
+    CHECK(close->opcode == op_close);
+    CHECK(handler.closed);
+    CHECK(handler.calls == 0);
+    server->server.getDispatcher().removeRoute(route);
+}

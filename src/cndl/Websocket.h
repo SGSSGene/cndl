@@ -85,7 +85,8 @@ struct Websocket : ProtocolHandler {
         return handler;
     }
 
-    // after close() or a peer hang up, sending is a no-op (on_after_sent is not called).
+    // after close() or a peer hang up, sending is a no-op (on_after_sent is not called). Callbacks of frames sent before
+    // but still queued then are not called either (they are only destroyed): none is started once onClose was called
     // on_after_sent may send the next frame (e.g. to stream with flow control). It may be called before send() returns,
     // but not from within another after-sent callback of this Websocket: then it is called after that one returned
     // opcode: text, binary or continuation (fragments of a message, fin=false but for the last one), ping or pong
@@ -112,7 +113,9 @@ private:
     ConsumeResult parseFrames(ByteView received, std::size_t& consumed);
     void notifyClose() noexcept; // calls handler->onClose, exceptions are swallowed
 
-    std::atomic<bool> closed{false}; // set once the socket is closed (by us or the peer), onClose was called
+    // set once the socket is closed (by us or the peer), onClose was called. Shared with the after-sent callbacks of
+    // queued frames, which may be due when the Websocket is gone already
+    std::shared_ptr<std::atomic<bool>> const closed = std::make_shared<std::atomic<bool>>(false);
     // send() checks closed and queues its frame under it, close() sets closed under it: so no frame is queued after the
     // close frame. Never held while user code runs
     std::mutex send_mutex;
