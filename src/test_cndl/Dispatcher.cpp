@@ -101,6 +101,21 @@ TEST_CASE("a websocket route may remove itself while it is in use", "[Dispatcher
     CHECK_THROWS_AS(dispatcher.routeWS(ws_request("/ws"), [](cndl::WSRouteBase&) {}), cndl::Error);
 }
 
+TEST_CASE("a websocket route needs one capture group per URL argument", "[Dispatcher]") {
+    struct TwoArgs : cndl::WebsocketHandler {
+        void onOpen(cndl::Request const&, cndl::Websocket&, int, int) {}
+    } two_args;
+    struct CanOpenArg : cndl::WebsocketHandler {
+        bool canOpen(cndl::Request const&, int) { return true; }
+    } can_open_arg;
+    struct NoArgs : cndl::WebsocketHandler {} no_args;
+    CHECK_THROWS_AS((cndl::WSRoute{std::regex{"/ws/(\\d+)"}, two_args}), std::invalid_argument);
+    CHECK_THROWS_AS((cndl::WSRoute{std::regex{"/ws"}, can_open_arg}), std::invalid_argument);
+    CHECK_NOTHROW((cndl::WSRoute{std::regex{"/ws/(\\d+)/(\\d+)"}, two_args}));
+    CHECK_NOTHROW((cndl::WSRoute{std::regex{"/ws/(\\d+)"}, can_open_arg}));
+    CHECK_NOTHROW((cndl::WSRoute{std::regex{"/ws/(\\d+)"}, no_args})); // no canOpen/onOpen: nothing to pass
+}
+
 TEST_CASE("HEAD is served by GET routes", "[Dispatcher]") {
     cndl::Dispatcher dispatcher;
     cndl::Route get{std::regex{"/get"}, [](cndl::Request const& r) -> cndl::OptResponse {

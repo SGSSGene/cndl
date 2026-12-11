@@ -181,11 +181,20 @@ public:
         }
     }
 
+    // like Route: throws std::invalid_argument if the pattern does not have one capture group per URL argument of
+    // canOpen and onOpen (else every upgrade would be refused with 404)
     WSRoute(std::regex pattern, T& handler)
       : WSRouteBase{&handler}
       , m_pattern{std::move(pattern)}
       , handler{handler}
-    {}
+    {
+        if constexpr (detail::has_canOpen_function_v<T>) {
+            detail::SignatureChecker_canOpen<T>::ArgExtractor::check(m_pattern);
+        }
+        if constexpr (detail::has_onOpen_function_v<T>) {
+            detail::SignatureChecker_onOpen<T>::ArgExtractor::check(m_pattern);
+        }
+    }
 
     WSRoute(std::string pattern, T& handler)
       : WSRoute(std::regex{pattern}, handler)
