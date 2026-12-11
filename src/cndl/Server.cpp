@@ -95,6 +95,9 @@ struct Server::Pimpl {
     void listen(simplyfile::Host const& host, int backlog) {
         auto& ss = server_sockets.emplace_back(host);
         ss.setFlags(O_NONBLOCK);
+        // before it is added to the IO loop: a socket that does not listen yet reports a hang up, and an IO thread
+        // that is already running would take it for broken and remove it
+        ss.listen(backlog);
         m_epoll.addFD(ss, [this, &ss, host](int flags) {
             if (not (flags & EPOLLIN)) {
                 // an error/hang up on the listening socket without pending connections: it is unusable
@@ -149,7 +152,6 @@ struct Server::Pimpl {
             }
             m_epoll.modFD(ss, EPOLLIN|EPOLLONESHOT);
         }, EPOLLIN|EPOLLONESHOT, "cndl::accept");
-        ss.listen(backlog);
     }
 };
 

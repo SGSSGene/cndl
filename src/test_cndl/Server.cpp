@@ -1368,3 +1368,23 @@ TEST_CASE("a long chain of sends from after-sent callbacks", "[Server][Websocket
     CHECK(handler.max_depth == 1); // the callbacks do not nest
     server->server.getDispatcher().removeRoute(route);
 }
+
+TEST_CASE("listen while the IO threads are running", "[Server]") {
+    TestServer server{{}, 4};
+    int listened{0};
+    int answered{0};
+    for (int i{0}; i < 200; ++i) {
+        int const port = free_port();
+        for (auto const& host : simplyfile::getHosts("127.0.0.1", std::to_string(port))) {
+            server.server.listen(host);
+        }
+        ++listened;
+        Client c{port};
+        c.send(get("/a"));
+        if (not c.read_response()) {
+            break; // do not wait for the timeout of all the others
+        }
+        ++answered;
+    }
+    CHECK(answered == listened);
+}
