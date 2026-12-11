@@ -451,6 +451,22 @@ TEST_CASE("websocket upgrade", "[Server]") {
         REQUIRE(r);
         CHECK(r->status == 400);
     }
+    SECTION("an unsupported version is answered with the supported one") {
+        auto request = upgrade_request();
+        auto pos = request.find("Version: 13");
+        REQUIRE(pos != std::string::npos);
+        c.send(request.replace(pos, 11, "Version: 8"));
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 426);
+        CHECK(r->headers["sec-websocket-version"] == "13");
+        CHECK(r->headers["upgrade"] == "websocket");
+        CHECK(r->headers["connection"] == "Upgrade");
+        c.send(upgrade_request()); // the connection is kept: retry with version 13
+        auto retry = c.read_response();
+        REQUIRE(retry);
+        CHECK(retry->status == 101);
+    }
     SECTION("an unknown path is refused") {
         c.send("GET /nope/ HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                "Sec-WebSocket-Key: "s + ws_key + "\r\nSec-WebSocket-Version: 13\r\n\r\n");

@@ -66,7 +66,13 @@ ProtocolHandler::ProtocolChange connection_upgrade(Request const& request, Conne
         throw Error{400, "bad websocket key"};
     }
     if (websocket_version->second != "13") {
-        throw Error{501, "bad websocket version"};
+        // tells the client which version to retry with (RFC 6455, 4.4); a 426 names the protocol (RFC 9110, 15.5.22)
+        Response response{Error{426, "unsupported websocket version"}, handler.getDispatcher().getErrorBodyGenerator()};
+        response.fields.emplace("Sec-WebSocket-Version", "13");
+        response.fields.emplace("Upgrade", "websocket");
+        response.fields.emplace("Connection", con_close ? "Upgrade, close" : "Upgrade");
+        handler.write(response.serialize());
+        return con_close ? ProtocolHandler::ProtocolChange{nullptr} : ProtocolHandler::ProtocolChange{};
     }
 
 
