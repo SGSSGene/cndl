@@ -144,7 +144,7 @@ bool is_ctl(char c) {
 Request::Header::FieldMap parse_fields(std::string_view fields) {
     Request::Header::FieldMap fields_map;
     std::string_view illegal_chars{" \t\r\n"};
-    auto pos = 0U;
+    std::size_t pos{0};
     while (pos < fields.size()) {
         auto const eol = fields.find("\r\n", pos);
         if (eol == std::string_view::npos) {

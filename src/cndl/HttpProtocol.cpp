@@ -11,7 +11,6 @@
 #include <simplyfile/Epoll.h>
 
 #include <algorithm>
-#include <iostream>
 #include <span>
 
 
@@ -109,7 +108,6 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
     auto const& limits = connection_handler->getLimits();
     ProtocolHandler::ProtocolChange protocol_change;
 
-    // std::cout << std::string_view(reinterpret_cast<char const*>(received.data()), received.size()) << std::endl;
     while (not protocol_change) {
         // back-pressure: answer no more of the requests already received while too much output is queued (e.g. many
         // pipelined requests from a client that does not read); the connection passes the rest again once it drained
@@ -247,7 +245,6 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                 }
                 close_requested = con_close;
                 Request request{std::move(processed_header), std::move(message)};
-                // std::cout << request.header.method << " " << request.header.url << std::endl;
                 if (con_upgrade) {
                     // an empty protocol change: answered with an http error, the connection keeps speaking http
                     protocol_change = connection_upgrade(std::move(request), *connection_handler, con_close);

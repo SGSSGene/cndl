@@ -126,7 +126,8 @@ Websocket::ConsumeResult Websocket::parseFrames(ByteView bv, std::size_t& consum
         }
 
         std::uint64_t const max_message_size = connection_handler->getLimits().max_message_size;
-        if (payload_len > max_message_size or frag_buffer.size() + payload_len > max_message_size) {
+        // control frames (also between fragments) are not part of a message, their size is limited above
+        if (not is_control and (payload_len > max_message_size or frag_buffer.size() + payload_len > max_message_size)) {
             close(CloseCode::message_too_big, "message too big");
             return Websocket::ConsumeResult{consumed, ProtocolChange{nullptr}};
         }
@@ -440,7 +441,7 @@ void Websocket::setAutoPing(std::chrono::milliseconds ping_interval, std::chrono
         // the close frame may never be sent: a peer that does not read keeps the output queued (and the close
         // timeout only starts once the close frame was sent). Shut down now, the connection ends after close_timeout
         owner.connection_handler->shutdown(owner.connection_handler->getLimits().close_timeout);
-    }, EPOLLIN|EPOLLET);
+    }, EPOLLIN|EPOLLET, "cndl::ping_timeout");
 
     loop.addFD(state->ping_timer, [state, timeout](int){
         std::lock_guard lock{state->mutex};
@@ -456,7 +457,7 @@ void Websocket::setAutoPing(std::chrono::milliseconds ping_interval, std::chrono
         state->awaiting_pong = true;
         state->timeout_timer.reset(timeout, true);
         state->owner->ping("ping?");
-    }, EPOLLIN|EPOLLET);
+    }, EPOLLIN|EPOLLET, "cndl::ping");
 
     auto_ping = std::move(state);
 }

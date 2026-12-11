@@ -649,6 +649,18 @@ TEST_CASE("configurable limits and timeouts", "[Server]") {
         CHECK(close->opcode == op_close);
         CHECK(close->close_code() == 1009);
     }
+    SECTION("control frames between fragments do not count towards the message size") {
+        open_websocket(c);
+        c.send(frame(op_bin, std::string(50, 'a'), false));
+        c.send(frame(op_ping, "ping"));
+        auto pong = read_frame(c);
+        REQUIRE(pong);
+        CHECK(pong->opcode == op_pong);
+        c.send(frame(op_cont, ""));
+        auto echo = read_frame(c);
+        REQUIRE(echo);
+        CHECK(echo->payload.size() == 50);
+    }
     SECTION("idle timeout") {
         auto start = std::chrono::steady_clock::now();
         CHECK(c.at_eof());
