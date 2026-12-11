@@ -1196,3 +1196,24 @@ TEST_CASE("an exception from an after-sent callback closes only that connection"
     CHECK(r->body == "still");
     server->server.getDispatcher().removeRoute(route);
 }
+
+TEST_CASE("multipart bodies are recognized independent of case", "[Server]") {
+    auto server = std::make_unique<TestServer>();
+    cndl::Route<cndl::OptResponse(cndl::Request const&)> route{std::regex{"/form/"}, [](cndl::Request const& request) -> cndl::OptResponse {
+        auto it = request.header.body_args.find("f");
+        if (it == request.header.body_args.end()) {
+            return cndl::Response{std::string_view{"no f"}};
+        }
+        return cndl::Response{std::string_view{reinterpret_cast<char const*>(it->second.content.data()), it->second.content.size()}};
+    }, {.methods={"POST"}}};
+    server->server.getDispatcher().addRoute(route);
+    auto const body = "--XyZ\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\nvalue\r\n--XyZ--\r\n"s;
+    Client c{server->port};
+    c.send("POST /form/ HTTP/1.1\r\nHost: test\r\nContent-Type: Multipart/Form-Data; Boundary=XyZ\r\n"
+           "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+    auto r = c.read_response();
+    REQUIRE(r);
+    CHECK(r->status == 200);
+    CHECK(r->body == "value");
+    server->server.getDispatcher().removeRoute(route);
+}

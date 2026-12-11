@@ -24,10 +24,6 @@ namespace {
 constexpr auto magic_ws_guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"sv;
 
 
-bool starts_with(std::string_view l, std::string_view prefix) {
-    return l.size() >= prefix.size() and l.substr(0, prefix.size()) == prefix;
-};
-
 bool ignore_case_cmp(std::string_view l, std::string_view r) {
     if (l.size() != r.size()) {
         return false;
@@ -198,7 +194,9 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                     if (split.empty()) {
                         throw Error(400, "content-type must be defined");
                     }
-                    if (std::holds_alternative<std::string>(split[0]) and starts_with(std::get<std::string>(split[0]),  "multipart/"sv)) {
+                    // media types and parameter names are case-insensitive (RFC 9110, 8.3.1), the boundary value is not
+                    if (std::holds_alternative<std::string>(split[0])
+                        and ignore_case_cmp(std::string_view{std::get<std::string>(split[0])}.substr(0, 10), "multipart/"sv)) {
                         if (split.size() < 2) {
                             throw Error(400, "content-type: multipart requires a boundary");
                         }
@@ -206,7 +204,7 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                         auto bd_it = std::find_if(begin(split), end(split), [](auto const& s){
                             return std::visit(detail::overloaded{
                                 [](auto const&) { return false; },
-                                [](KV_Pair const& pair) { return pair.first=="boundary"; },
+                                [](KV_Pair const& pair) { return ignore_case_cmp(pair.first, "boundary"sv); },
                             }, s);
                         });
 
