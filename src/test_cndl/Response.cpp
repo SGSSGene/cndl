@@ -37,6 +37,14 @@ TEST_CASE("a response without its body keeps the Content-Length", "[Response]") 
     CHECK(full == head + "hello");
 }
 
+TEST_CASE("content type from the file extension", "[Response]") {
+    CHECK(cndl::Response::contentTypeLookup(".png") == "image/png");
+    CHECK(cndl::Response::contentTypeLookup(".PNG") == "image/png");
+    CHECK(cndl::Response::contentTypeLookup("Html") == "text/html");
+    CHECK(cndl::Response::contentTypeLookup(".unknown") == "application/octet-stream");
+    CHECK(cndl::Response::contentTypeLookup("") == "application/octet-stream");
+}
+
 TEST_CASE("a Date header is sent", "[Response]") {
     auto date_of = [](std::string const& s) -> std::optional<std::string> {
         auto pos = s.find("\r\nDate: ");

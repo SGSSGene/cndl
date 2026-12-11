@@ -362,9 +362,12 @@ std::string_view Response::contentTypeLookup(std::string_view extension) {
     if (extension.size() > 0 and extension[0] == '.') {
         extension = extension.substr(1);
     }
-    auto it = extension_lookup_table.find(extension);
+    // case-insensitive (e.g. "PHOTO.JPG"), the table is lower case
+    std::string lower{extension};
+    std::ranges::transform(lower, lower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    auto it = extension_lookup_table.find(lower);
     if (it == extension_lookup_table.end()){
-        return "text/plain";
+        return "application/octet-stream"; // unknown content must not be rendered as text
     }
     return it->second;
 }
