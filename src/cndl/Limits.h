@@ -24,7 +24,8 @@ struct Limits {
     // 1.5 * idle_timeout); use Websocket::setAutoPing to also detect peers that are alive but do not answer
     std::chrono::milliseconds idle_timeout{60'000};
     std::chrono::milliseconds request_timeout{300'000};
-    // after a websocket close frame was sent: how long to wait for the peer to close the connection
+    // after a websocket close frame was sent: how long to wait for the peer to close the connection. Before it was
+    // sent (output still queued): the connection is dropped if the peer takes nothing for this long
     std::chrono::milliseconds close_timeout{5'000};
 };
 

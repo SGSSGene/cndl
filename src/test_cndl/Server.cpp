@@ -1229,3 +1229,55 @@ TEST_CASE("multipart bodies are recognized independent of case", "[Server]") {
     CHECK(r->body == "value");
     server->server.getDispatcher().removeRoute(route);
 }
+
+TEST_CASE("closing a websocket whose output is still queued", "[Server][Websocket]") {
+    using namespace std::chrono_literals;
+    static constexpr std::size_t big = 8 * 1024 * 1024;
+    struct SendAndClose : cndl::WebsocketHandler {
+        void onOpen(cndl::Request const&, cndl::Websocket&) {}
+        void onMessage(cndl::Websocket& ws, AnyMessage) override {
+            auto const message = std::string(big, 'x');
+            ws.send(TextMessage{message});
+            ws.close();
+        }
+    };
+    SendAndClose handler; // outlives the server
+    cndl::Limits limits;
+    limits.close_timeout = 100ms;
+    auto server = std::make_unique<TestServer>(limits);
+    cndl::WSRoute<SendAndClose> route{std::regex{"/send-close"}, handler};
+    server->server.getDispatcher().addRoute(route);
+    Client c{server->port, 4096};
+    c.send(upgrade_request(ws_key, "/send-close"));
+    auto r = c.read_response();
+    REQUIRE(r);
+    REQUIRE(r->status == 101);
+    c.send(frame(op_text, "go"));
+
+    SECTION("a peer that does not read is dropped") {
+        std::this_thread::sleep_for(1s);
+        std::size_t received = c.buffer.size();
+        for (ssize_t n; c.buffer.clear(), (n = c.fill()) > 0;) {
+            received += n;
+        }
+        CHECK(received < big); // the queued rest was discarded
+    }
+    SECTION("a slow reader gets everything, also if it takes longer than the close timeout") {
+        auto const start = std::chrono::steady_clock::now();
+        while (c.buffer.size() < big) {
+            auto n = c.fill();
+            if (n <= 0) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds{n / 4}); // about 4 MB/s
+        }
+        CHECK(std::chrono::steady_clock::now() - start > 3 * limits.close_timeout);
+        auto message = read_frame(c);
+        REQUIRE(message);
+        CHECK(message->payload.size() == big);
+        auto close = read_frame(c);
+        REQUIRE(close);
+        CHECK(close->opcode == op_close);
+    }
+    server->server.getDispatcher().removeRoute(route);
+}

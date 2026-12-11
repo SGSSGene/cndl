@@ -413,6 +413,9 @@ void Websocket::sendClose(BinMessage payload) {
     // shutdown instead of close: this may run on any thread, the connection closes itself on its IO thread. Only the
     // sending side is shut down, so the peer can still answer with its close frame (RFC 6455, 7.1.1); if it does not
     // close the connection, it is closed after a grace period
+    // that only happens once the close frame was sent, which it never is to a peer that does not read: until then the
+    // connection is dropped when nothing gets through anymore (set up first, the frame may be sent right away)
+    connection_handler->closeIfStalled(connection_handler->getLimits().close_timeout);
     writeFrame(payload, OpCode::close, true, [ch=connection_handler]{
         ch->shutdown(ch->getLimits().close_timeout);
     });

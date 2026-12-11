@@ -47,6 +47,10 @@ struct ConnectionHandler {
     // synchronously
     void shutdown(std::chrono::milliseconds grace);
 
+    // drops the connection if the peer takes none of the queued output for about timeout (until shutdown() is called,
+    // which replaces this deadline). Safe from any thread
+    void closeIfStalled(std::chrono::milliseconds timeout);
+
     size_t getOutBufferSize() const;
 
     Dispatcher& getDispatcher();

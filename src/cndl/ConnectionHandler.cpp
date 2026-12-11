@@ -15,6 +15,8 @@
 #include <utility>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <linux/sockios.h>
+#include <sys/ioctl.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>
 
@@ -72,6 +74,10 @@ struct IdleGuard {
     std::atomic<bool> sent{false};     // since the last tick
     int idle_ticks{0};
     int ticks_without_reply{0};
+    // also count a shrinking send buffer as sending: epoll reports writability only once much of it is free, which
+    // may take a slow (but reading) peer longer than a tick. Set before the timer is added
+    bool watch_send_buffer{false};
+    int last_unsent{-1};
 
     void onTick() {
         std::unique_lock lock{mutex};
@@ -85,6 +91,9 @@ struct IdleGuard {
         }
         bool r = received.exchange(false);
         bool s = sent.exchange(false);
+        if (int unsent{}; watch_send_buffer and ::ioctl(fd, SIOCOUTQ, &unsent) == 0) {
+            s = unsent < std::exchange(last_unsent, unsent) or s;
+        }
         idle_ticks          = (r or s) ? 0 : idle_ticks + 1;
         ticks_without_reply = s ? 0 : ticks_without_reply + 1;
         if (idle_ticks >= max_idle_ticks or ticks_without_reply >= max_ticks_without_reply) {
@@ -158,8 +167,10 @@ struct ConnectionHandler::Pimpl {
         startIdleGuard(tick, ticks(limits.idle_timeout), ticks(limits.request_timeout), false);
     }
 
-    void startIdleGuard(std::chrono::nanoseconds tick, int max_idle_ticks, int max_ticks_without_reply, bool grace_period) {
+    void startIdleGuard(std::chrono::nanoseconds tick, int max_idle_ticks, int max_ticks_without_reply, bool grace_period,
+                        bool watch_send_buffer = false) {
         auto guard = std::make_shared<IdleGuard>(tick, max_idle_ticks, max_ticks_without_reply, grace_period);
+        guard->watch_send_buffer = watch_send_buffer;
         guard->fd = con;
         guard->epoll = &epoll;
         epoll.addFD(guard->timer, [guard](int) { guard->onTick(); }, EPOLLIN|EPOLLET, "cndl::idle");
@@ -488,9 +499,21 @@ struct ConnectionHandler::Pimpl {
         // only the sending side: the peer can still answer (e.g. with its close frame), which is read as usual. The
         // connection closes when the peer closes too, or when the guard shuts the socket down at its first tick
         ::shutdown(con, SHUT_WR);
+        replaceIdleGuard(grace, false);
+    }
+
+    void closeIfStalled(std::chrono::milliseconds timeout) {
+        std::lock_guard lock{transmit_job_mutex};
+        if (con.valid()) {
+            replaceIdleGuard(timeout, true);
+        }
+    }
+
+    // shuts the socket down at the first tick without anything sent; the caller holds transmit_job_mutex
+    void replaceIdleGuard(std::chrono::milliseconds tick, bool watch_send_buffer) {
         stopIdleGuard();
         try {
-            startIdleGuard(grace, 1, 1, true);
+            startIdleGuard(tick, 1, 1, true, watch_send_buffer);
         } catch (...) {
             ::shutdown(con, SHUT_RDWR); // no timer (e.g. out of fds): do not wait for the peer
         }
@@ -520,6 +543,11 @@ void ConnectionHandler::close(bool blocking) {
 void ConnectionHandler::shutdown(std::chrono::milliseconds grace) {
     pimpl->shutdown(grace);
 }
+
+void ConnectionHandler::closeIfStalled(std::chrono::milliseconds timeout) {
+    pimpl->closeIfStalled(timeout);
+}
+
 size_t ConnectionHandler::getOutBufferSize() const {
     return pimpl->getOutBufferSize();
 }
