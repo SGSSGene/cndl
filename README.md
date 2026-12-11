@@ -104,6 +104,7 @@ Change them with `server.setLimits(...)`; they apply to connections accepted aft
   synchronously in the thread that calls `close()`. After `onClose` the `Websocket` may be destroyed at any time. A
   safe pattern: keep the open websockets in a container guarded by a mutex, send while holding that mutex, and remove
   the websocket under the same mutex in `onClose` (use a recursive mutex if `close()` is called while holding it).
+  `Websocket::setAutoPing()` is the exception: call it only from `onOpen`, `onMessage`, `onPing` or `onPong`.
 - **Server and Dispatcher**: a `Server` (and its `Dispatcher`) must outlive all of its connections, and the
   `simplyfile::Epoll` must outlive the `Server`. Stop calling `epoll.work()` and let the connections end before
   destroying them. Set the error page generator with `server.getDispatcher().setErrorBodyGenerator(...)` (also while
