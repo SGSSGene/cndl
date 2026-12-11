@@ -12,7 +12,7 @@
       "name": "cndl::cndl",
       "type": "library",
       "test_header": true,
-      "language": "cxx_std_20",
+      "language": "cxx_std_23",
       "dependencies": [
         "simplyfile::simplyfile"
       ]
