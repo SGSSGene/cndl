@@ -176,6 +176,11 @@ TEST_CASE("cookies", "[Request]") {
     CHECK(cookies("a=\"quoted\"; b=\"\"; c=x,y; d=a=b") == Cookies{{"a", "quoted"}, {"b", ""}, {"c", "x,y"}, {"d", "a=b"}});
 }
 
+TEST_CASE("the name of a multipart part is found independent of case", "[Request]") {
+    auto args = cndl::readMultipartBody("--XY\r\nContent-Disposition: form-data; NAME=\"Field\"\r\n\r\nv\r\n--XY--\r\n", "XY");
+    CHECK(args.contains("Field")); // the value keeps its case
+}
+
 TEST_CASE("readMultipartBody", "[Request]") {
     auto body = "preamble\r\n"
                 "--XY\r\n"

@@ -378,7 +378,8 @@ Request::Header::BodyArgMap readMultipartBody(std::string_view body, std::string
 
         auto cd_split = extractFieldVals(cd_it->second);
         auto name_it = std::find_if(begin(cd_split), end(cd_split), [](FieldVal const& fv){
-            return std::holds_alternative<KV_Pair>(fv) and std::get<KV_Pair>(fv).first == "name";
+            // parameter names are case-insensitive (RFC 9110, 5.6.6)
+            return std::holds_alternative<KV_Pair>(fv) and to_lower(std::get<KV_Pair>(fv).first) == "name";
         });
         if (name_it == cd_split.end()) {
             throw Error(400, "missing name field in content-disposition");
