@@ -517,7 +517,11 @@ struct ConnectionHandler::Pimpl {
         try {
             startIdleGuard(tick, 1, 1, true, watch_send_buffer);
         } catch (...) {
-            ::shutdown(con, SHUT_RDWR); // no timer (e.g. out of fds): do not wait for the peer
+            // no timer (e.g. out of fds): do not wait for the peer. But not while output still has to be sent (for
+            // closeIfStalled, which watches the send buffer): it would be lost; shutdown() follows once it was sent
+            if (not watch_send_buffer) {
+                ::shutdown(con, SHUT_RDWR);
+            }
         }
     }
 

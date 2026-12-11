@@ -13,6 +13,7 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -1441,4 +1442,62 @@ TEST_CASE("very large timeouts mean no timeout", "[Server]") {
     auto r = c.read_response();
     REQUIRE(r);
     CHECK(r->body == "a");
+}
+
+namespace {
+// uses up all file descriptors of the process, until destroyed
+struct NoFreeFds {
+    rlimit previous{};
+    std::vector<int> fds;
+    NoFreeFds() {
+        ::getrlimit(RLIMIT_NOFILE, &previous);
+        auto low     = previous;
+        low.rlim_cur = std::min<rlim_t>(previous.rlim_cur, 256);
+        ::setrlimit(RLIMIT_NOFILE, &low);
+        for (int fd; (fd = ::dup(0)) >= 0;) {
+            fds.push_back(fd);
+        }
+    }
+    ~NoFreeFds() {
+        for (int fd : fds) {
+            ::close(fd);
+        }
+        ::setrlimit(RLIMIT_NOFILE, &previous);
+    }
+};
+}
+
+TEST_CASE("a websocket can be closed properly without free file descriptors", "[Server][Websocket]") {
+    struct CloseOnRequest : cndl::WebsocketHandler {
+        void onOpen(cndl::Request const&, cndl::Websocket&) {}
+        void onMessage(cndl::Websocket& ws, AnyMessage message) override {
+            if (std::get<TextMessage>(message) == "close") {
+                ws.close();
+            } else {
+                ws.send(message);
+            }
+        }
+    };
+    CloseOnRequest handler; // outlives the server
+    auto server = std::make_unique<TestServer>();
+    cndl::WSRoute<CloseOnRequest> route{std::regex{"/close-me"}, handler};
+    server->server.getDispatcher().addRoute(route);
+    Client c{server->port};
+    c.send(upgrade_request(ws_key, "/close-me"));
+    auto r = c.read_response();
+    REQUIRE(r);
+    REQUIRE(r->status == 101);
+    c.send(frame(op_text, "hi")); // after the echo the upgrade is complete, the http timer is gone
+    REQUIRE(read_frame(c));
+    std::this_thread::sleep_for(std::chrono::milliseconds{50});
+
+    std::optional<Frame> close;
+    {
+        NoFreeFds no_fds;
+        c.send(frame(op_text, "close"));
+        close = read_frame(c);
+    }
+    REQUIRE(close);
+    CHECK(close->opcode == op_close);
+    server->server.getDispatcher().removeRoute(route);
 }
