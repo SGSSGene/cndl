@@ -315,10 +315,18 @@ Request::Header parse_header(std::string_view request) {
 
     auto cookies = header.fields.equal_range("cookie");
     while (cookies.first != cookies.second) {
-        auto extracted = extractFieldVals(cookies.first->second);
+        // cookies are separated by ';' only and are no quoted-strings (RFC 6265, 4.2.1): a stray quote in one must not
+        // swallow the others
+        auto extracted = extractFieldVals(cookies.first->second, ";"sv, false);
         for (auto const& c : extracted) {
             if (auto kvp = std::get_if<KV_Pair>(&c); kvp) {
-                header.cookies.insert_or_assign(kvp->first, kvp->second);
+                std::string_view value{kvp->second};
+                if (value.size() >= 2 and value.front() == '"' and value.back() == '"') {
+                    value = value.substr(1, value.size() - 2); // a quoted cookie-value
+                }
+                // of several cookies of one name, the first is kept: browsers send the one with the most specific path
+                // first (RFC 6265, 5.4)
+                header.cookies.try_emplace(kvp->first, value);
             }
         }
         ++cookies.first;

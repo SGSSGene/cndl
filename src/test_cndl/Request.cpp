@@ -166,6 +166,16 @@ TEST_CASE("parse_header", "[Request]") {
     }
 }
 
+TEST_CASE("cookies", "[Request]") {
+    auto cookies = [](std::string const& value) {
+        return cndl::parse_header("GET / HTTP/1.1\r\nHost: h\r\nCookie: " + value + "\r\n").cookies;
+    };
+    using Cookies = std::map<std::string, std::string>;
+    CHECK(cookies("id=specific; id=generic") == Cookies{{"id", "specific"}});
+    CHECK(cookies("x=\"oops; id=1") == Cookies{{"x", "\"oops"}, {"id", "1"}});
+    CHECK(cookies("a=\"quoted\"; b=\"\"; c=x,y; d=a=b") == Cookies{{"a", "quoted"}, {"b", ""}, {"c", "x,y"}, {"d", "a=b"}});
+}
+
 TEST_CASE("readMultipartBody", "[Request]") {
     auto body = "preamble\r\n"
                 "--XY\r\n"
