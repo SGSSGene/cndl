@@ -103,6 +103,13 @@ const std::unordered_map<std::string_view, std::string_view> extension_lookup_ta
     {"jpeg", "image/jpeg"},
     {"jpg", "image/jpeg"},
     {"js", "application/javascript"},
+    {"mjs", "application/javascript"},
+    {"map", "application/json"}, // source maps
+    {"md", "text/markdown"},
+    {"csv", "text/csv"},
+    {"avif", "image/avif"},
+    {"ttf", "font/ttf"},
+    {"otf", "font/otf"},
     {"atom", "application/atom+xml"},
     {"rss", "application/rss+xml"},
     {"mml", "text/mathml"},

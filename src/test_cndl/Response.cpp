@@ -41,6 +41,13 @@ TEST_CASE("content type from the file extension", "[Response]") {
     CHECK(cndl::Response::contentTypeLookup(".png") == "image/png");
     CHECK(cndl::Response::contentTypeLookup(".PNG") == "image/png");
     CHECK(cndl::Response::contentTypeLookup("Html") == "text/html");
+    CHECK(cndl::Response::contentTypeLookup(".mjs") == "application/javascript");
+    CHECK(cndl::Response::contentTypeLookup(".map") == "application/json");
+    CHECK(cndl::Response::contentTypeLookup(".md") == "text/markdown");
+    CHECK(cndl::Response::contentTypeLookup(".csv") == "text/csv");
+    CHECK(cndl::Response::contentTypeLookup(".avif") == "image/avif");
+    CHECK(cndl::Response::contentTypeLookup(".ttf") == "font/ttf");
+    CHECK(cndl::Response::contentTypeLookup(".otf") == "font/otf");
     CHECK(cndl::Response::contentTypeLookup(".unknown") == "application/octet-stream");
     CHECK(cndl::Response::contentTypeLookup("") == "application/octet-stream");
 }
