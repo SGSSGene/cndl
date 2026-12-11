@@ -298,10 +298,32 @@ void Websocket::send(BinMessage message, OpCode opcode, bool fin, AfterSentCB on
         throw std::invalid_argument("invalid opcode, use close() to send a close frame");
     }
     ApiCall call{*this};
-    if (closed) {
-        return; // the connection is (being) closed, nothing may be sent after the close frame
+    // the callback is called when the frame was sent, but never while send_mutex is held (it may send, close or take
+    // locks that other senders hold): if the frame is sent right away, it is called after the mutex was released
+    struct Deferred {
+        AfterSentCB cb;
+        std::atomic<int> state{0}; // 0: being queued, 1: queued, 2: sent while being queued
+    };
+    auto deferred = on_after_sent ? std::make_shared<Deferred>(std::move(on_after_sent)) : nullptr;
+    AfterSentCB on_sent;
+    if (deferred) {
+        on_sent = [deferred] {
+            if (int expected{0}; not deferred->state.compare_exchange_strong(expected, 2)) {
+                deferred->cb();
+            }
+        };
     }
-    writeFrame(message, opcode, fin, std::move(on_after_sent));
+    {
+        // checked and queued under the lock that close() sets closed with: no frame is queued after the close frame
+        std::lock_guard lock{send_mutex};
+        if (closed) {
+            return; // the connection is (being) closed, nothing may be sent after the close frame
+        }
+        writeFrame(message, opcode, fin, std::move(on_sent));
+    }
+    if (int expected{0}; deferred and not deferred->state.compare_exchange_strong(expected, 1)) {
+        deferred->cb();
+    }
 }
 
 void Websocket::writeFrame(BinMessage message, OpCode opcode, bool fin, AfterSentCB on_after_sent) {
@@ -375,8 +397,13 @@ void Websocket::close(CloseCode code,AnyMessage reason) {
 
 void Websocket::sendClose(BinMessage payload) {
     ApiCall call{*this}; // the Websocket is not destroyed before the close frame is queued (see ~Websocket)
-    if (closed.exchange(true)) {
-        return; // already closed, onClose was already called
+    {
+        // under the lock of send(): a frame that passed send's check is queued before closed is set, and no later
+        // send() queues a frame, so nothing follows the close frame
+        std::lock_guard lock{send_mutex};
+        if (closed.exchange(true)) {
+            return; // already closed, onClose was already called
+        }
     }
     // the auto ping is stopped by ~Websocket: it may not be waited for here, a timer callback may be calling close()
     // (its pings are not sent anymore, send() refuses after close)

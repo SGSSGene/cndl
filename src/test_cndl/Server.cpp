@@ -1046,3 +1046,96 @@ TEST_CASE("a frame sent together with the upgrade request", "[Server][Websocket]
     REQUIRE(echo);
     CHECK(echo->payload == "early");
 }
+
+TEST_CASE("nothing is sent after the close frame", "[Server][Websocket]") {
+    // onMessage sends a burst on the IO thread while another thread closes the websocket
+    struct Burst : cndl::WebsocketHandler {
+        std::recursive_mutex mutex; // recursive: close() calls onClose
+        cndl::Websocket* open{nullptr};
+        std::atomic<bool> sending{false};
+        void onOpen(cndl::Request const&, cndl::Websocket& ws) {
+            std::lock_guard lock{mutex};
+            open = &ws;
+        }
+        void onMessage(cndl::Websocket& ws, AnyMessage) override {
+            std::string const big(1024 * 1024, 'x');
+            for (int i{0}; i < 16; ++i) {
+                if (i == 8) {
+                    // output is queued by now (more than the kernel's send buffer, the client has a small receive buffer)
+                    sending = true;
+                }
+                ws.send(TextMessage{big});
+            }
+        }
+        void onClose(cndl::Websocket&) override {
+            std::lock_guard lock{mutex};
+            open = nullptr;
+        }
+        void close() {
+            std::lock_guard lock{mutex};
+            if (open) {
+                open->close();
+            }
+        }
+    };
+    Burst handler; // outlives the server
+    auto server = std::make_unique<TestServer>();
+    cndl::WSRoute<Burst> route{std::regex{"/burst"}, handler};
+    server->server.getDispatcher().addRoute(route);
+    for (int round{0}; round < 10; ++round) {
+        CAPTURE(round);
+        handler.sending = false;
+        Client c{server->port, 4096}; // a small receive buffer: the output is queued, the race happens in the queue
+        c.send(upgrade_request(ws_key, "/burst"));
+        auto r = c.read_response();
+        REQUIRE(r);
+        REQUIRE(r->status == 101);
+        c.send(frame(op_text, "go"));
+        while (not handler.sending) {
+            std::this_thread::yield();
+        }
+        handler.close();
+        bool close_seen = false;
+        while (auto f = read_frame(c)) {
+            if (f->opcode == op_close) {
+                close_seen = true;
+                break;
+            }
+        }
+        CHECK(close_seen);
+        CHECK(c.at_eof()); // not even a part of a frame follows the close frame
+    }
+    server->server.getDispatcher().removeRoute(route);
+}
+
+TEST_CASE("the after-sent callback of send may send again", "[Server][Websocket]") {
+    struct Chained : cndl::WebsocketHandler {
+        std::atomic<int> called{0};
+        void onOpen(cndl::Request const&, cndl::Websocket&) {}
+        void onMessage(cndl::Websocket& ws, AnyMessage) override {
+            // the callback is not called while send() holds its lock (it may send, close or take other locks)
+            ws.send(TextMessage{"first"}, [this, &ws] {
+                ++called;
+                ws.send(TextMessage{"second"});
+            });
+        }
+    };
+    Chained handler; // outlives the server
+    auto server = std::make_unique<TestServer>();
+    cndl::WSRoute<Chained> route{std::regex{"/chained"}, handler};
+    server->server.getDispatcher().addRoute(route);
+    Client c{server->port};
+    c.send(upgrade_request(ws_key, "/chained"));
+    auto r = c.read_response();
+    REQUIRE(r);
+    REQUIRE(r->status == 101);
+    c.send(frame(op_text, "go"));
+    auto first = read_frame(c);
+    REQUIRE(first);
+    CHECK(first->payload == "first");
+    auto second = read_frame(c);
+    REQUIRE(second);
+    CHECK(second->payload == "second");
+    CHECK(handler.called == 1);
+    server->server.getDispatcher().removeRoute(route);
+}

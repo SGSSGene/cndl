@@ -107,6 +107,9 @@ private:
     void notifyClose() noexcept; // calls handler->onClose, exceptions are swallowed
 
     std::atomic<bool> closed{false}; // set once the socket is closed (by us or the peer), onClose was called
+    // send() checks closed and queues its frame under it, close() sets closed under it: so no frame is queued after the
+    // close frame. Never held while user code runs
+    std::mutex send_mutex;
 
     // counts send()/close() calls in progress (possibly on other threads); the destructor waits for them.
     // No lock is held while user code (onClose, after-sent callbacks) runs
