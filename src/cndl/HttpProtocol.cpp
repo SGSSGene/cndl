@@ -134,6 +134,13 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
         }
         bool head_request = false; // the response to a HEAD request has no body
         bool close_requested = false; // the client asked to close the connection after this request
+        // as soon as there is a header: also the errors before the request is complete need them
+        auto note_header = [&] {
+            head_request = header->method == "HEAD";
+            // HTTP/1.0 closes after each request, HTTP/1.1 unless the client asks for it
+            close_requested = header->version == "HTTP/1.0"
+                              or has_list_token(header->fields, "connection", "close"sv, ",;"sv);
+        };
         try {
             if (not header) {
                 // empty lines before a request line are ignored (RFC 9112, 2.2), e.g. an extra CRLF after a body
@@ -161,6 +168,7 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                         protocol_change = nullptr;
                         throw;
                     }
+                    note_header();
                     if (header->url.size() > limits.max_url_size) {
                         header.reset();
                         protocol_change = nullptr;
@@ -206,9 +214,9 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                 received = received.substr(header->content_length);
                 consumed += header->content_length;
 
+                note_header(); // the header may have arrived in an earlier call
                 Request::Header processed_header{std::move(*header)};
                 header.reset();
-                head_request = processed_header.method == "HEAD";
 
                 auto enctype = processed_header.fields.find("content-type");
                 if (enctype != processed_header.fields.end()) {
@@ -243,14 +251,11 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                 }
 
                 auto const& fields = processed_header.fields;
-                // HTTP/1.0 closes after each request, HTTP/1.1 unless the client asks for it
-                bool con_close = processed_header.version == "HTTP/1.0"
-                                 or has_list_token(fields, "connection", "close"sv, ",;"sv);
+                bool con_close = close_requested;
                 // only websocket upgrades are supported; any other upgrade offer (e.g. h2c from curl --http2)
                 // is ignored and the request is answered as usual (RFC 9110, 7.8)
                 bool const con_upgrade = has_list_token(fields, "connection", "upgrade"sv, ",;"sv)
                                          and has_list_token(fields, "upgrade", "websocket"sv, ","sv);
-                close_requested = con_close;
                 Request request{std::move(processed_header), std::move(message)};
                 if (con_upgrade) {
                     // an empty protocol change: answered with an http error, the connection keeps speaking http

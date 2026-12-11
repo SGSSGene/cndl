@@ -1501,3 +1501,35 @@ TEST_CASE("a websocket can be closed properly without free file descriptors", "[
     CHECK(close->opcode == op_close);
     server->server.getDispatcher().removeRoute(route);
 }
+
+TEST_CASE("errors before the request is complete respect HEAD and Connection: close", "[Server]") {
+    TestServer server;
+    Client c{server.port};
+
+    SECTION("an overlong URL of a HEAD request") {
+        c.send("HEAD /" + std::string(10 * 1024, 'a') + " HTTP/1.1\r\nHost: test\r\n\r\n");
+        auto r = c.read_response(true);
+        REQUIRE(r);
+        CHECK(r->status == 414);
+        CHECK(c.at_eof()); // no body
+    }
+    SECTION("an oversized body of a HEAD request") {
+        c.send("HEAD /x HTTP/1.1\r\nHost: test\r\nContent-Length: 20000000\r\n\r\n");
+        auto r = c.read_response(true);
+        REQUIRE(r);
+        CHECK(r->status == 413);
+        CHECK(c.at_eof());
+    }
+    SECTION("a bad multipart body of a client that asks to close") {
+        // the body arrives after the header
+        c.send("POST /x HTTP/1.1\r\nHost: test\r\nConnection: close\r\nContent-Type: multipart/form-data; boundary=b\r\n"
+               "Content-Length: 3\r\n\r\n");
+        std::this_thread::sleep_for(std::chrono::milliseconds{50});
+        c.send("bad");
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 400);
+        CHECK(r->headers["connection"] == "close");
+        CHECK(c.at_eof());
+    }
+}
