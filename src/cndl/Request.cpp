@@ -106,7 +106,9 @@ std::vector<FieldVal> extractFieldVals(std::string_view str, std::string_view de
         auto end = find_unquoted(str, delimiters, start);
         auto chunk = str.substr(start, end-start);
         if (chunk.empty()) {
-            break;
+            // an empty list element (e.g. "a, , b" or "a=1&&b=2") is skipped, the rest is still parsed (RFC 9110, 5.6.1)
+            start = end + 1;
+            continue;
         }
         chunk = chunk.substr(0, chunk.find_last_not_of(spaces)+1);
         if (chunk.empty()) {

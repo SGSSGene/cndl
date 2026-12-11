@@ -43,6 +43,17 @@ TEST_CASE("extractFieldVals", "[Request]") {
         REQUIRE(v.size() == 1);
         CHECK(std::get<cndl::KV_Pair>(v[0]) == cndl::KV_Pair{"a", "b"});
     }
+    SECTION("empty list elements are skipped") {
+        auto v = cndl::extractFieldVals("keep-alive, , Upgrade", ",;");
+        REQUIRE(v.size() == 2);
+        CHECK(std::get<std::string>(v[0]) == "keep-alive");
+        CHECK(std::get<std::string>(v[1]) == "Upgrade");
+
+        auto h = cndl::parse_header("GET /?&a=1&&b=2 HTTP/1.1\r\nHost: h\r\nCookie: a=1;; b=2\r\n");
+        CHECK(h.url_args.size() == 2);
+        CHECK(h.url_args.find("b")->second == "2");
+        CHECK(h.cookies.at("b") == "2");
+    }
     SECTION("quoted values keep their delimiters") {
         auto v = cndl::extractFieldVals(R"(form-data; name="f"; filename="a; b,c.txt")");
         REQUIRE(v.size() == 3);
