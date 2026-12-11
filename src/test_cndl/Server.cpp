@@ -1618,3 +1618,46 @@ TEST_CASE("very large auto ping values mean never", "[Server][Websocket]") {
     CHECK(reply->payload == "still open");
     server->server.getDispatcher().removeRoute(route);
 }
+
+TEST_CASE("websocket messages are not handled while too much output is queued", "[Server][Websocket]") {
+    static constexpr std::size_t reply_size = 256 * 1024;
+    static constexpr int messages = 100;
+    struct Replying : cndl::WebsocketHandler {
+        std::atomic<int> handled{0};
+        void onOpen(cndl::Request const&, cndl::Websocket&) {}
+        void onMessage(cndl::Websocket& ws, AnyMessage) override {
+            ++handled;
+            std::string const reply(reply_size, 'x');
+            ws.send(TextMessage{reply});
+        }
+    };
+    Replying handler; // outlives the server
+    auto server = std::make_unique<TestServer>();
+    cndl::WSRoute<Replying> route{std::regex{"/replying"}, handler};
+    server->server.getDispatcher().addRoute(route);
+    Client c{server->port, 4096};
+    c.send(upgrade_request(ws_key, "/replying"));
+    auto r = c.read_response();
+    REQUIRE(r);
+    REQUIRE(r->status == 101);
+
+    std::string all;
+    for (int i{0}; i < messages; ++i) {
+        all += frame(op_text, "x");
+    }
+    c.send(all); // small enough to arrive at once
+    std::this_thread::sleep_for(std::chrono::milliseconds{300});
+    CHECK(handler.handled < messages / 2); // limited by the queue and the socket buffers
+
+    // the rest is handled as the client reads, without it sending anything more
+    int replies{0};
+    for (; replies < messages; ++replies) {
+        auto reply = read_frame(c);
+        if (not reply or reply->payload.size() != reply_size) {
+            break;
+        }
+    }
+    CHECK(replies == messages);
+    CHECK(handler.handled == messages);
+    server->server.getDispatcher().removeRoute(route);
+}

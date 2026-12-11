@@ -104,6 +104,11 @@ Websocket::ConsumeResult Websocket::onDataReceived(ByteView bv) {
 
 Websocket::ConsumeResult Websocket::parseFrames(ByteView bv, std::size_t& consumed) {
     while (true) {
+        // back-pressure, like http: handle no more of the frames already received while too much output is queued; the
+        // connection passes the rest again once it drained. Not once closed: nothing is queued anymore then
+        if (not *closed and connection_handler->getOutBufferSize() >= connection_handler->getLimits().max_queued_output) {
+            break;
+        }
         if (bv.size() < 2) { // the first two bytes are enough to validate the frame header, the rest is checked below
             break;
         }
