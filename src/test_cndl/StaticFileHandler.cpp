@@ -92,6 +92,28 @@ TEST_CASE("StaticFileHandler", "[StaticFileHandler]") {
             CHECK(get(bad) == std::pair{200, std::size_t{5}});
         }
     }
+    SECTION("If-Range: a part of the same file only") {
+        auto get = [&](std::string const& range, std::string const& if_range) {
+            cndl::Request request;
+            request.header.method = "GET";
+            request.header.fields.emplace("range", range);
+            request.header.fields.emplace("if-range", if_range);
+            auto response = handler(request, "a.txt");
+            REQUIRE(response);
+            return std::pair{response->status_code, response->message_body ? response->message_body->size() : 0};
+        };
+        cndl::Request request;
+        request.header.method = "GET";
+        auto const last_modified = handler(request, "a.txt")->fields.find("last-modified")->second;
+
+        CHECK(get("bytes=1-2", last_modified) == std::pair{206, std::size_t{2}});
+        // changed since (also an older date is no match), an entity tag or garbage: the whole file
+        for (std::string other : {"Sun, 06 Nov 1994 08:49:37 GMT", "\"some-etag\"", ""}) {
+            CAPTURE(other);
+            CHECK(get("bytes=1-2", other) == std::pair{200, std::size_t{5}});
+            CHECK(get("bytes=9-", other) == std::pair{200, std::size_t{5}}); // not 416
+        }
+    }
     SECTION("a very long range does not overflow the stack") {
         cndl::Request request;
         request.header.method = "GET";

@@ -85,7 +85,8 @@ OptResponse StaticFileHandler::operator()(Request const& request, std::string co
 
     cndl::Response response;
     response.fields.emplace("cache-control", "no-cache");
-    response.fields.emplace("last-modified", mkdatestr(statbuf.st_mtim));
+    auto const last_modified = mkdatestr(statbuf.st_mtim);
+    response.fields.emplace("last-modified", last_modified);
     response.fields.emplace("Accept-Ranges", "bytes");
     response.setContentTypeFromExtension(std::filesystem::path{resource}.extension().native());
 
@@ -101,6 +102,12 @@ OptResponse StaticFileHandler::operator()(Request const& request, std::string co
     std::size_t start_offset = 0;
     std::size_t end_offset   = statbuf.st_size;
     auto [it, end] = request.header.fields.equal_range("range");
+    // If-Range (RFC 9110, 13.1.5): a part is only sent if the file is still the one the client has the rest of, else
+    // the whole file. It must repeat Last-Modified exactly; entity tags never match, none are sent
+    if (auto if_range = request.header.fields.find("if-range");
+        if_range != request.header.fields.end() and if_range->second != last_modified) {
+        it = end;
+    }
     for (; it != end; ++it) {
         if (auto const range = split_range(it->second)) {
             auto const [first_str, last_str] = *range;
