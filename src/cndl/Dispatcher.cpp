@@ -153,7 +153,7 @@ Response Dispatcher::route(Request const& request) {
     try {
         auto resp = (*route)(request, best_route->match);
         if (resp) {
-            return *resp;
+            return std::move(*resp);
         }
     } catch (Error const& err) {
         return Response(err, pimpl->generator());

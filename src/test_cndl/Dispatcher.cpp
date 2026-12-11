@@ -35,6 +35,24 @@ TEST_CASE("500 responses use the configured error body generator", "[Dispatcher]
     CHECK(body(response) == "custom 500");
 }
 
+TEST_CASE("the response of a handler is not copied", "[Dispatcher]") {
+    cndl::Dispatcher dispatcher;
+    std::byte const* body_data{};
+    cndl::Route big{std::regex{"/big"}, [&](cndl::Request const&) -> cndl::OptResponse {
+        cndl::Response response{std::vector<std::byte>(1024)};
+        body_data = response.message_body->data();
+        return response;
+    }};
+    dispatcher.addRoute(big);
+
+    cndl::Request request;
+    request.header.method   = "GET";
+    request.header.resource = "/big";
+    auto response = dispatcher.route(request);
+    REQUIRE(response.message_body);
+    CHECK(response.message_body->data() == body_data);
+}
+
 TEST_CASE("a route handler may be a mutable lambda", "[Dispatcher]") {
     cndl::Dispatcher dispatcher;
     cndl::Route counting{std::regex{"/count"}, [n = 0](cndl::Request const&) mutable -> cndl::OptResponse {
