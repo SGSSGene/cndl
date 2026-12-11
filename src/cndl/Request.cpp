@@ -78,13 +78,11 @@ std::vector<FieldVal> extractFieldVals(std::string_view str, std::string_view de
     };
 
     auto remove_quots = [&](std::string_view v) {
-        if (v.size() < 2 or v[0] != '"' or v[v.size()-1] != '"') {
+        // without quoted_strings, quotes are ordinary characters (e.g. in a URL query) and are kept
+        if (not quoted_strings or v.size() < 2 or v[0] != '"' or v[v.size()-1] != '"') {
             return std::string{v};
         }
         v = v.substr(1, v.size()-2);
-        if (not quoted_strings) {
-            return std::string{v};
-        }
         std::string unescaped;
         for (std::size_t i{0}; i < v.size(); ++i) {
             if (v[i] == '\\' and i + 1 < v.size()) {

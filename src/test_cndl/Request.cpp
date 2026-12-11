@@ -76,6 +76,12 @@ TEST_CASE("extractFieldVals", "[Request]") {
         auto h = cndl::parse_header("GET /?a=\"x&b=y\" HTTP/1.1\r\nHost: h\r\n");
         CHECK(h.url_args.find("a")->second == "\"x");
         CHECK(h.url_args.find("b")->second == "y\"");
+
+        auto q = cndl::parse_header("GET /?q=\"hi\"&\"k\"=v HTTP/1.1\r\nHost: h\r\n");
+        REQUIRE(q.url_args.contains("q"));
+        CHECK(q.url_args.find("q")->second == "\"hi\"");
+        REQUIRE(q.url_args.contains("\"k\""));
+        CHECK(q.url_args.find("\"k\"")->second == "v");
     }
     SECTION("values are not url-unescaped") {
         auto v = cndl::extractFieldVals("a=%zz");
