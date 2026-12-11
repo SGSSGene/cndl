@@ -35,8 +35,8 @@ bool ignore_case_cmp(std::string_view l, std::string_view r) {
 }
 
 // whether the list field has the token, on any of its lines (RFC 9110, 5.3)
-bool has_list_token(Request::Header::FieldMap const& fields, std::string const& name, std::string_view token,
-                    std::string_view delimiters) {
+template <typename FieldMap> // of a request or a response
+bool has_list_token(FieldMap const& fields, std::string const& name, std::string_view token, std::string_view delimiters) {
     auto [it, end] = fields.equal_range(name);
     return std::any_of(it, end, [&](auto const& field) {
         auto values = extractFieldVals(field.second, delimiters);
@@ -258,6 +258,8 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                 } else {
                     // dispatch request
                     auto response = dispatcher.route(std::move(request));
+                    // the handler may ask to close, too; a server that announces it must do so (RFC 9112, 9.6)
+                    con_close = con_close or has_list_token(response.fields, "connection", "close"sv, ",;"sv);
                     if (con_close) {
                         response.fields.erase("Connection");
                         response.fields.emplace("Connection", "close");

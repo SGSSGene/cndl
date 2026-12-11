@@ -1395,3 +1395,24 @@ TEST_CASE("listen while the IO threads are running", "[Server]") {
     }
     CHECK(answered == listened);
 }
+
+TEST_CASE("a handler may close the connection", "[Server]") {
+    auto server = std::make_unique<TestServer>();
+    std::atomic<int> calls{0};
+    cndl::Route<cndl::OptResponse(cndl::Request const&)> route{std::regex{"/bye/"}, [&](cndl::Request const&) -> cndl::OptResponse {
+        ++calls;
+        cndl::Response response{std::string_view{"bye"}};
+        response.fields.emplace("connection", "Close"); // field names and the token are case-insensitive
+        return response;
+    }};
+    server->server.getDispatcher().addRoute(route);
+    Client c{server->port};
+    c.send(get("/bye/") + get("/bye/"));
+    auto r = c.read_response();
+    REQUIRE(r);
+    CHECK(r->body == "bye");
+    CHECK(r->headers["connection"] == "close");
+    CHECK(c.at_eof()); // the pipelined request is not answered
+    CHECK(calls == 1);
+    server->server.getDispatcher().removeRoute(route);
+}
