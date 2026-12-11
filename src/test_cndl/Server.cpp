@@ -1281,3 +1281,44 @@ TEST_CASE("closing a websocket whose output is still queued", "[Server][Websocke
     }
     server->server.getDispatcher().removeRoute(route);
 }
+
+TEST_CASE("a long chain of sends from after-sent callbacks", "[Server][Websocket]") {
+    static constexpr int count = 200'000;
+    struct Streaming : cndl::WebsocketHandler {
+        int sent{0};
+        int depth{0};
+        std::atomic<int> max_depth{0};
+        void next(cndl::Websocket& ws) {
+            if (sent++ < count) {
+                ws.send(TextMessage{"x"}, [this, &ws] {
+                    max_depth = std::max(max_depth.load(), ++depth);
+                    next(ws);
+                    --depth;
+                });
+            }
+        }
+        void onOpen(cndl::Request const&, cndl::Websocket&) {}
+        void onMessage(cndl::Websocket& ws, AnyMessage) override { next(ws); }
+    };
+    Streaming handler; // outlives the server
+    auto server = std::make_unique<TestServer>();
+    cndl::WSRoute<Streaming> route{std::regex{"/streaming"}, handler};
+    server->server.getDispatcher().addRoute(route);
+    Client c{server->port};
+    c.send(upgrade_request(ws_key, "/streaming"));
+    auto r = c.read_response();
+    REQUIRE(r);
+    REQUIRE(r->status == 101);
+    c.send(frame(op_text, "go"));
+    int received{0};
+    while (received < count) {
+        auto f = read_frame(c);
+        if (not f or f->payload != "x") {
+            break;
+        }
+        ++received;
+    }
+    CHECK(received == count);
+    CHECK(handler.max_depth == 1); // the callbacks do not nest
+    server->server.getDispatcher().removeRoute(route);
+}
