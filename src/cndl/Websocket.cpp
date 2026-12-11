@@ -404,7 +404,11 @@ void Websocket::ping(AnyMessage message, AfterSentCB on_after_sent) {
     }, message);
 }
 
-void Websocket::close(CloseCode code,AnyMessage reason) {
+void Websocket::close(CloseCode code, AnyMessage reason) {
+    closeIfOpen(code, reason);
+}
+
+bool Websocket::closeIfOpen(CloseCode code, AnyMessage reason) {
     BinMessage bm = std::visit(detail::overloaded{
         [](BinMessage msg) {
             if (msg.size() > 123) {
@@ -424,17 +428,17 @@ void Websocket::close(CloseCode code,AnyMessage reason) {
     payload.emplace_back(std::byte((static_cast<uint16_t>(code) >> 8) & 0xff));
     payload.emplace_back(std::byte((static_cast<uint16_t>(code) >> 0) & 0xff));
     std::copy(begin(bm), end(bm), std::back_inserter(payload));
-    sendClose({payload.data(), payload.size()});
+    return sendClose({payload.data(), payload.size()});
 }
 
-void Websocket::sendClose(BinMessage payload) {
+bool Websocket::sendClose(BinMessage payload) {
     ApiCall call{*this}; // the Websocket is not destroyed before the close frame is queued (see ~Websocket)
     {
         // under the lock of send(): a frame that passed send's check is queued before closed is set, and no later
         // send() queues a frame, so nothing follows the close frame
         std::lock_guard lock{send_mutex};
         if (closed.exchange(true)) {
-            return; // already closed, onClose was already called
+            return false; // already closed, onClose was already called
         }
     }
     // the auto ping is stopped by ~Websocket: it may not be waited for here, a timer callback may be calling close()
@@ -450,6 +454,7 @@ void Websocket::sendClose(BinMessage payload) {
     writeFrame(payload, OpCode::close, true, [ch=connection_handler]{
         ch->shutdown(ch->getLimits().close_timeout);
     });
+    return true;
 }
 
 void Websocket::setAutoPing(std::chrono::milliseconds ping_interval, std::chrono::milliseconds timeout) {
@@ -471,7 +476,11 @@ void Websocket::setAutoPing(std::chrono::milliseconds ping_interval, std::chrono
             return;
         }
         auto& owner = *state->owner;
-        owner.close(CloseCode::normal, "ping timeout");
+        if (not owner.closeIfOpen(CloseCode::normal, "ping timeout")) {
+            // closed already (the pong is not read anymore then): the queued output must still be sent, a peer that
+            // stalls is dropped by the deadlines of the close
+            return;
+        }
         // the close frame may never be sent: a peer that does not read keeps the output queued (and the close
         // timeout only starts once the close frame was sent). Shut down now, the connection ends after close_timeout
         owner.connection_handler->shutdown(owner.connection_handler->getLimits().close_timeout);

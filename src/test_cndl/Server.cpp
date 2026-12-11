@@ -1280,7 +1280,12 @@ TEST_CASE("closing a websocket whose output is still queued", "[Server][Websocke
     using namespace std::chrono_literals;
     static constexpr std::size_t big = 8 * 1024 * 1024;
     struct SendAndClose : cndl::WebsocketHandler {
-        void onOpen(cndl::Request const&, cndl::Websocket&) {}
+        bool auto_ping{false};
+        void onOpen(cndl::Request const&, cndl::Websocket& ws) {
+            if (auto_ping) { // its first ping is due after the close, the pings are not answered anyway
+                ws.setAutoPing(100ms, 200ms);
+            }
+        }
         void onMessage(cndl::Websocket& ws, AnyMessage) override {
             auto const message = std::string(big, 'x');
             ws.send(TextMessage{message});
@@ -1288,6 +1293,8 @@ TEST_CASE("closing a websocket whose output is still queued", "[Server][Websocke
         }
     };
     SendAndClose handler; // outlives the server
+    handler.auto_ping = GENERATE(false, true); // its timeout must not cut off the output after the close
+    CAPTURE(handler.auto_ping);
     cndl::Limits limits;
     limits.close_timeout = 100ms;
     auto server = std::make_unique<TestServer>(limits);
