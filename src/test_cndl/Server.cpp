@@ -326,6 +326,22 @@ TEST_CASE("http connection handling", "[Server]") {
             CHECK(r->body == expected);
         }
     }
+    SECTION("empty lines before a request are ignored") {
+        c.send("\r\n" + get("/a"));
+        auto a = c.read_response();
+        REQUIRE(a);
+        CHECK(a->body == "a");
+        // an extra CRLF after a body, and one split from the next request
+        c.send("POST /x HTTP/1.1\r\nHost: test\r\nContent-Length: 1\r\n\r\nb\r\n\r");
+        auto b = c.read_response();
+        REQUIRE(b);
+        CHECK(b->body == "x:b");
+        c.send("\n" + get("/c"));
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 200);
+        CHECK(r->body == "c");
+    }
     SECTION("Connection: close") {
         c.send(get("/a", "Connection: close\r\n"));
         auto r = c.read_response();

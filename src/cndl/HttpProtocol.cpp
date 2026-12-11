@@ -124,6 +124,12 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
         bool close_requested = false; // the client asked to close the connection after this request
         try {
             if (not header) {
+                // empty lines before a request line are ignored (RFC 9112, 2.2), e.g. an extra CRLF after a body
+                ByteView crlf{reinterpret_cast<std::byte const*>("\r\n"), 2};
+                while (received.starts_with(crlf)) {
+                    consumed += crlf.size();
+                    received = received.substr(crlf.size());
+                }
                 // test if there is a header in the buffer
                 ByteView crlfcrlf{reinterpret_cast<std::byte const*>("\r\n\r\n"), 4};
                 auto header_end_idx = received.find(crlfcrlf);
