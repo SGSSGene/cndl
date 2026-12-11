@@ -57,6 +57,22 @@ TEST_CASE("StaticFileHandler", "[StaticFileHandler]") {
         CHECK(response->message_body->size() == 5);
         CHECK(handler.can_serve_resource("a.txt"));
     }
+    SECTION("HEAD has the header fields of GET, also for a range") {
+        for (std::string method : {"GET", "HEAD"}) {
+            CAPTURE(method);
+            cndl::Request request;
+            request.header.method = method;
+            request.header.fields.emplace("range", "bytes=1-2");
+            auto response = handler(request, "a.txt");
+            REQUIRE(response);
+            CHECK(response->status_code == 206);
+            auto range = response->fields.find("Content-Range");
+            REQUIRE(range != response->fields.end());
+            CHECK(range->second == "bytes 1-2/5");
+            auto serialized = response->serialize(false);
+            CHECK(std::string{reinterpret_cast<char const*>(serialized.data()), serialized.size()}.contains("Content-Length: 2\r\n"));
+        }
+    }
     SECTION("only regular files are served") {
         std::filesystem::create_directory(dir.path / "sub");
         CHECK(status_of(handler, "sub") == 404);

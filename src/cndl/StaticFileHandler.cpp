@@ -77,11 +77,6 @@ OptResponse StaticFileHandler::operator()(Request const& request, std::string co
         }
     }
 
-    if (request.header.method == "HEAD") {
-        response.fields.emplace("Content-Length", std::to_string(statbuf.st_size));
-        return response;
-    }
-
     std::size_t start_offset = 0;
     std::size_t end_offset   = statbuf.st_size;
     auto [it, end] = request.header.fields.equal_range("range");
@@ -131,6 +126,12 @@ OptResponse StaticFileHandler::operator()(Request const& request, std::string co
             }
             break;
         }
+    }
+
+    if (request.header.method == "HEAD") {
+        // the header fields of the GET response (incl. a range), without reading the file
+        response.fields.emplace("Content-Length", std::to_string(end_offset - start_offset));
+        return response;
     }
 
     response.message_body.emplace();
