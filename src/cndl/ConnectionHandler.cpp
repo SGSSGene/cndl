@@ -432,6 +432,8 @@ struct ConnectionHandler::Pimpl {
         }
 
         {
+            // rearmed under the lock, like write() does: else a write() from another thread could queue output and
+            // arm EPOLLOUT after the check below, and the rearming here would overwrite it (the output would stall)
             std::lock_guard lock{transmit_job_mutex};
             if (not transmit_jobs.empty()) {
                 want_out = true;
@@ -445,12 +447,12 @@ struct ConnectionHandler::Pimpl {
                     shutdown(limits.close_timeout); // the grace period bounds the lingering
                 }
             }
-        }
 
-        if (con.valid()) {
-            // up to here con might have been closed (and thus deregistered from epoll)
-            // we only need to rearm the epoll handle if the connection is still open
-            epoll.modFD(con, armFlags(want_out));
+            if (con.valid()) {
+                // up to here con might have been closed (and thus deregistered from epoll)
+                // we only need to rearm the epoll handle if the connection is still open
+                epoll.modFD(con, armFlags(want_out));
+            }
         }
     }
 
