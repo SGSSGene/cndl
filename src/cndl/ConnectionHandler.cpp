@@ -166,7 +166,8 @@ struct ConnectionHandler::Pimpl {
             auto const count = (timeout + tick - std::chrono::milliseconds{1}) / tick; // may not fit into an int
             return static_cast<int>(std::clamp<decltype(count)>(count, 1, std::numeric_limits<int>::max()));
         };
-        startIdleGuard(tick, ticks(limits.idle_timeout), ticks(limits.request_timeout), false);
+        // watching the send buffer: else a slowly but steadily read response would count as no traffic
+        startIdleGuard(tick, ticks(limits.idle_timeout), ticks(limits.request_timeout), false, true);
     }
 
     void startIdleGuard(std::chrono::nanoseconds tick, int max_idle_ticks, int max_ticks_without_reply, bool grace_period,

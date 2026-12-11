@@ -1661,3 +1661,29 @@ TEST_CASE("websocket messages are not handled while too much output is queued", 
     CHECK(handler.handled == messages);
     server->server.getDispatcher().removeRoute(route);
 }
+
+TEST_CASE("a slowly but steadily reading client gets the whole response", "[Server]") {
+    using namespace std::chrono_literals;
+    static constexpr std::size_t size = 16 * 1024 * 1024;
+    cndl::Limits limits;
+    limits.idle_timeout = 400ms;
+    auto server = std::make_unique<TestServer>(limits);
+    cndl::Route<cndl::OptResponse(cndl::Request const&)> route{std::regex{"/huge/"}, [](cndl::Request const&) -> cndl::OptResponse {
+        return cndl::Response{std::string(size, 'h')};
+    }};
+    server->server.getDispatcher().addRoute(route);
+    Client c{server->port, 4096};
+    c.send(get("/huge/"));
+    // about 500 kB/s: much longer than idle_timeout passes before the server's socket is reported writable again
+    for (auto const start = std::chrono::steady_clock::now(); std::chrono::steady_clock::now() - start < 2500ms;) {
+        char buf[10 * 1024];
+        auto const r = ::recv(c.fd, buf, sizeof(buf), 0);
+        REQUIRE(r > 0);
+        c.buffer.append(buf, r);
+        std::this_thread::sleep_for(20ms);
+    }
+    auto response = c.read_response();
+    REQUIRE(response);
+    CHECK(response->body.size() == size);
+    server->server.getDispatcher().removeRoute(route);
+}
