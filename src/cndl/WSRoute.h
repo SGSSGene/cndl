@@ -108,6 +108,32 @@ public:
 template <typename T>
 inline constexpr bool has_onOpen_function_v = has_onOpen_function<T>::value;
 
+// has_..._function_v is also false for a member that &T::name can not name (overloaded, a template or not public).
+// To not ignore such a member silently: whether T has a member of that name at all. Name lookup, which comes before
+// access checks, is ambiguous between T and the probe if it does. Not possible for final classes, for those only the
+// members found by has_..._function_v are seen
+struct canOpen_probe { int canOpen; };
+struct onOpen_probe  { int onOpen; };
+template <typename T> struct with_canOpen_probe : T, canOpen_probe {};
+template <typename T> struct with_onOpen_probe  : T, onOpen_probe {};
+
+template <typename T>
+inline constexpr bool declares_canOpen_v = [] {
+    if constexpr (std::is_final_v<T>) {
+        return bool{has_canOpen_function_v<T>};
+    } else {
+        return not requires { &with_canOpen_probe<T>::canOpen; };
+    }
+}();
+template <typename T>
+inline constexpr bool declares_onOpen_v = [] {
+    if constexpr (std::is_final_v<T>) {
+        return bool{has_onOpen_function_v<T>};
+    } else {
+        return not requires { &with_onOpen_probe<T>::onOpen; };
+    }
+}();
+
 template <typename T, typename Signature = typename detail::function_guide_helper<decltype(&T::onOpen)>::type>
 using SignatureChecker_onOpen = SignatureCheckerDetail_onOpen<Signature>;
 
@@ -132,6 +158,10 @@ private:
 template <typename T>
 struct WSRoute : WSRouteBase {
     static_assert(std::is_base_of_v<WebsocketHandler, T>, "T must be derived from WebsocketHandler!");
+    static_assert(not detail::declares_canOpen_v<T> or detail::has_canOpen_function_v<T>,
+        "canOpen must be a single public non-template member function, else it would be ignored");
+    static_assert(not detail::declares_onOpen_v<T> or detail::has_onOpen_function_v<T>,
+        "onOpen must be a single public non-template member function, else it would be ignored");
 protected:
     std::regex m_pattern;
 

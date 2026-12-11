@@ -49,6 +49,40 @@ TEST_CASE("a route handler may be a mutable lambda", "[Dispatcher]") {
     CHECK(body(dispatcher.route(request)) == "2");
 }
 
+namespace detection {
+struct None : cndl::WebsocketHandler {};
+struct Public : cndl::WebsocketHandler {
+    bool canOpen(cndl::Request const&) const;
+    void onOpen(cndl::Request const&, cndl::Websocket&);
+};
+struct Inherited : Public {};
+class Private : public cndl::WebsocketHandler {
+    bool canOpen(cndl::Request const&);
+    void onOpen(cndl::Request const&, cndl::Websocket&);
+};
+struct Overloaded : cndl::WebsocketHandler {
+    bool canOpen(cndl::Request const&);
+    bool canOpen(cndl::Request const&, int);
+    void onOpen(cndl::Request const&, cndl::Websocket&);
+    void onOpen(cndl::Request const&, cndl::Websocket&, int);
+};
+struct Template : cndl::WebsocketHandler {
+    template <typename... Args> bool canOpen(cndl::Request const&, Args...);
+    template <typename... Args> void onOpen(cndl::Request const&, cndl::Websocket&, Args...);
+};
+
+// WSRoute refuses handlers that declare canOpen/onOpen but have no function it can call
+template <typename T, bool declared, bool callable>
+constexpr bool detected = cndl::detail::declares_canOpen_v<T> == declared and cndl::detail::has_canOpen_function_v<T> == callable
+                      and cndl::detail::declares_onOpen_v<T> == declared and cndl::detail::has_onOpen_function_v<T> == callable;
+static_assert(detected<None, false, false>);
+static_assert(detected<Public, true, true>);
+static_assert(detected<Inherited, true, true>);
+static_assert(detected<Private, true, false>);
+static_assert(detected<Overloaded, true, false>);
+static_assert(detected<Template, true, false>);
+}
+
 namespace {
 cndl::Request ws_request(std::string resource) {
     cndl::Request request;

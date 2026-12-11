@@ -157,6 +157,7 @@ struct WebsocketHandler {
     virtual void onClose([[maybe_unused]] Websocket& ws) {}
 
     // you have to implement an canOpen and onOpen methods that accepts the parameters passed from the URL:
+    // (each a single public non-template member function; WSRoute refuses to compile otherwise)
 
     // bool canOpen(Request const&, urlargs...)
     // canOpen returns true if a socket directed to urlargs socket shall be accepted
