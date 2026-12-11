@@ -396,6 +396,15 @@ TEST_CASE("http connection handling", "[Server]") {
         CHECK(r->headers["connection"] == "close");
         CHECK(c.at_eof());
     }
+    SECTION("an overlong URL is refused before it is matched against the routes") {
+        // long enough to overflow the stack in std::regex (libstdc++ up to GCC 15), yet within max_header_size
+        c.send("GET /" + std::string(60 * 1024, 'a') + " HTTP/1.1\r\nHost: test\r\n\r\n");
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 414);
+        CHECK(r->headers["connection"] == "close");
+        CHECK(c.at_eof());
+    }
     SECTION("an oversized body is refused") {
         c.send("POST /x HTTP/1.1\r\nHost: test\r\nContent-Length: 20000000\r\n\r\n");
         auto r = c.read_response();
@@ -594,6 +603,7 @@ TEST_CASE("configurable limits and timeouts", "[Server]") {
     using namespace std::chrono_literals;
     cndl::Limits limits;
     limits.max_header_size  = 1024;
+    limits.max_url_size     = 10;
     limits.max_body_size    = 10;
     limits.max_message_size = 50;
     limits.idle_timeout     = 400ms; // checked every 200ms
@@ -606,6 +616,16 @@ TEST_CASE("configurable limits and timeouts", "[Server]") {
         auto r = c.read_response();
         REQUIRE(r);
         CHECK(r->status == 431);
+    }
+    SECTION("url size") {
+        c.send(get("/123456789"));
+        auto ok = c.read_response();
+        REQUIRE(ok);
+        CHECK(ok->status == 200);
+        c.send(get("/1234567890"));
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 414);
     }
     SECTION("body size") {
         c.send("POST /x HTTP/1.1\r\nHost: test\r\nContent-Length: 10\r\n\r\n0123456789");

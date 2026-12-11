@@ -89,7 +89,7 @@ A websocket upgrade goes to the first `WSRoute`, in the order they were added, w
 
 ## Limits and timeouts
 
-Each `cndl::Server` has `cndl::Limits` (`src/cndl/Limits.h`): maximum header, body and websocket message sizes,
+Each `cndl::Server` has `cndl::Limits` (`src/cndl/Limits.h`): maximum header, URL, body and websocket message sizes,
 the amount of queued output after which reading pauses, and the idle, request and websocket close timeouts.
 Change them with `server.setLimits(...)`; they apply to connections accepted afterwards.
 

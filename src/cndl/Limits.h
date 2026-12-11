@@ -10,6 +10,9 @@ namespace cndl {
 // limits and timeouts of the connections of a Server (see Server::setLimits)
 struct Limits {
     std::size_t max_header_size    = 64 * 1024;        // request line + header fields of a request (else 431)
+    // the request target (else 414). Routes match it with std::regex, which (libstdc++ up to GCC 15) recurses per
+    // character and overflows the stack for long input: keep this small
+    std::size_t max_url_size       = 8 * 1024;
     std::size_t max_body_size      = 16 * 1024 * 1024; // Content-Length of a request (else 413)
     std::size_t max_message_size   = 16 * 1024 * 1024; // a (reassembled) websocket message (else closed with 1009)
     std::size_t max_read_per_event = 64 * 1024;        // read from one connection at a time, for fairness

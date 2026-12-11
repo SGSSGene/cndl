@@ -175,7 +175,7 @@ Dispatcher& Server::getDispatcher() {
 
 void Server::setLimits(Limits const& limits) {
     using namespace std::chrono_literals;
-    if (limits.max_header_size == 0 or limits.max_read_per_event == 0 or limits.max_queued_output == 0
+    if (limits.max_header_size == 0 or limits.max_url_size == 0 or limits.max_read_per_event == 0 or limits.max_queued_output == 0
         or limits.idle_timeout <= 0ms or limits.request_timeout <= 0ms or limits.close_timeout <= 0ms) {
         throw std::invalid_argument("limits and timeouts must be positive");
     }

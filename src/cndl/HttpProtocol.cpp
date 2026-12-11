@@ -143,6 +143,11 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                         protocol_change = nullptr;
                         throw;
                     }
+                    if (header->url.size() > limits.max_url_size) {
+                        header.reset();
+                        protocol_change = nullptr;
+                        throw Error(414, "request target too long");
+                    }
                     if (header->content_length > limits.max_body_size) {
                         header.reset();
                         protocol_change = nullptr;
