@@ -34,6 +34,18 @@ bool ignore_case_cmp(std::string_view l, std::string_view r) {
 
 }
 
+// whether the list field has the token, on any of its lines (RFC 9110, 5.3)
+bool has_list_token(Request::Header::FieldMap const& fields, std::string const& name, std::string_view token,
+                    std::string_view delimiters) {
+    auto [it, end] = fields.equal_range(name);
+    return std::any_of(it, end, [&](auto const& field) {
+        auto values = extractFieldVals(field.second, delimiters);
+        return std::any_of(values.begin(), values.end(), [&](auto const& v) {
+            return std::holds_alternative<std::string>(v) and ignore_case_cmp(std::get<std::string>(v), token);
+        });
+    });
+}
+
 // con_close: the client asked to close the connection, which then ends if the upgrade is refused
 ProtocolHandler::ProtocolChange connection_upgrade(Request const& request, ConnectionHandler& handler, bool con_close) {
     auto const& header = request.header;
@@ -230,31 +242,14 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                     }
                 }
 
-                auto con_field = processed_header.fields.find("connection");
-                bool con_upgrade = false;
+                auto const& fields = processed_header.fields;
                 // HTTP/1.0 closes after each request, HTTP/1.1 unless the client asks for it
-                bool con_close = processed_header.version == "HTTP/1.0";
-                if (con_field != processed_header.fields.end()) {
-                    auto split = extractFieldVals(con_field->second, ",;");
-                    auto has_token = [&](std::string_view token) {
-                        return std::find_if(begin(split), end(split), [&](auto const& v){
-                            return std::holds_alternative<std::string>(v) and ignore_case_cmp(std::get<std::string>(v), token);
-                        }) != std::end(split);
-                    };
-                    con_close = con_close or has_token("close"sv);
-                    // only websocket upgrades are supported; any other upgrade offer (e.g. h2c from curl --http2)
-                    // is ignored and the request is answered as usual (RFC 9110, 7.8)
-                    if (has_token("upgrade"sv)) {
-                        auto upgrade = processed_header.fields.find("upgrade");
-                        if (upgrade != processed_header.fields.end()) {
-                            auto offers = extractFieldVals(upgrade->second, ","sv);
-                            con_upgrade = std::any_of(begin(offers), end(offers), [](auto const& v) {
-                                return std::holds_alternative<std::string>(v)
-                                       and ignore_case_cmp(std::get<std::string>(v), "websocket"sv);
-                            });
-                        }
-                    }
-                }
+                bool con_close = processed_header.version == "HTTP/1.0"
+                                 or has_list_token(fields, "connection", "close"sv, ",;"sv);
+                // only websocket upgrades are supported; any other upgrade offer (e.g. h2c from curl --http2)
+                // is ignored and the request is answered as usual (RFC 9110, 7.8)
+                bool const con_upgrade = has_list_token(fields, "connection", "upgrade"sv, ",;"sv)
+                                         and has_list_token(fields, "upgrade", "websocket"sv, ","sv);
                 close_requested = con_close;
                 Request request{std::move(processed_header), std::move(message)};
                 if (con_upgrade) {

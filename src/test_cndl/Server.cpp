@@ -503,6 +503,20 @@ TEST_CASE("websocket upgrade", "[Server]") {
         REQUIRE(r);
         CHECK(r->body == "again");
     }
+    SECTION("the Connection and Upgrade fields may be spread over several lines") {
+        auto request = upgrade_request();
+        auto const upgrade = "Upgrade: websocket\r\nConnection: Upgrade\r\n"s;
+        auto const pos = request.find(upgrade);
+        REQUIRE(pos != std::string::npos);
+        // in both orders, the lines are not kept in order
+        auto const lines = GENERATE(
+            "Upgrade: h2c\r\nUpgrade: websocket\r\nConnection: keep-alive\r\nConnection: Upgrade\r\n",
+            "Upgrade: websocket\r\nUpgrade: h2c\r\nConnection: Upgrade\r\nConnection: keep-alive\r\n");
+        c.send(request.replace(pos, upgrade.size(), lines));
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == 101);
+    }
     SECTION("websocket among several offered upgrades") {
         c.send("GET /ws HTTP/1.1\r\nHost: test\r\nUpgrade: h2c, WebSocket\r\nConnection: keep-alive, Upgrade\r\n"
                "Sec-WebSocket-Key: "s + ws_key + "\r\nSec-WebSocket-Version: 13\r\n\r\n");

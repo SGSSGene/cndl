@@ -145,7 +145,7 @@ OptResponse StaticFileHandler::operator()(Request const& request, std::string co
             }
             start_offset = first;
             end_offset   = end_excl;
-            if (start_offset != 0 or end_offset != statbuf.st_size) {
+            if (start_offset != 0 or end_offset != file_size) {
                 response.status_code = 206;
                 response.fields.emplace("Content-Range", std::format("bytes {}-{}/{}", start_offset, end_offset - 1, statbuf.st_size));
             }

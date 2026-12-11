@@ -36,7 +36,7 @@ public:
     unique_func(unique_func const &) = delete;
     unique_func &operator=(unique_func const&) = delete;
 
-    operator bool() const noexcept {
+    explicit operator bool() const noexcept {
         return static_cast<bool>(pimpl);
     }
 
