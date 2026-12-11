@@ -1159,3 +1159,40 @@ TEST_CASE("the after-sent callback of send may send again", "[Server][Websocket]
     CHECK(handler.called == 1);
     server->server.getDispatcher().removeRoute(route);
 }
+
+TEST_CASE("an exception from an after-sent callback closes only that connection", "[Server][Websocket]") {
+    struct Throwing : cndl::WebsocketHandler {
+        std::atomic<int> closes{0};
+        void onOpen(cndl::Request const&, cndl::Websocket&) {}
+        void onMessage(cndl::Websocket& ws, AnyMessage) override {
+            // too big to be sent right away: the callback is called by the IO loop, once the rest was flushed
+            ws.send(BinMessage{big.data(), big.size()}, [] { throw std::runtime_error{"after-sent failed"}; });
+        }
+        void onClose(cndl::Websocket&) override { ++closes; }
+        std::vector<std::byte> big = std::vector<std::byte>(8 * 1024 * 1024, std::byte{'x'});
+    };
+    Throwing handler; // outlives the server
+    auto server = std::make_unique<TestServer>();
+    cndl::WSRoute<Throwing> route{std::regex{"/throwing"}, handler};
+    server->server.getDispatcher().addRoute(route);
+    {
+        Client c{server->port};
+        c.send(upgrade_request(ws_key, "/throwing"));
+        auto r = c.read_response();
+        REQUIRE(r);
+        REQUIRE(r->status == 101);
+        c.send(frame(op_text, "go"));
+        auto f = read_frame(c);
+        REQUIRE(f);
+        CHECK(f->payload.size() == handler.big.size());
+        CHECK(c.at_eof()); // the connection was closed
+        CHECK(handler.closes == 1);
+    }
+    // the IO loop is still running and serves other connections
+    Client other{server->port};
+    other.send(get("/still"));
+    auto r = other.read_response();
+    REQUIRE(r);
+    CHECK(r->body == "still");
+    server->server.getDispatcher().removeRoute(route);
+}

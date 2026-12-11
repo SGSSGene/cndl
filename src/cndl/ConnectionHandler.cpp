@@ -268,9 +268,20 @@ struct ConnectionHandler::Pimpl {
                 flags = std::exchange(pending_events, 0);
             }
         } catch (...) {
+            // e.g. an after-sent callback threw, or out of memory: the state of the connection is unknown, close it.
+            // Not rethrown: it would end the caller's epoll.work(), and the connection (ONESHOT, not rearmed) would
+            // leak
+            try {
+                if (con.valid()) {
+                    if (protocol) {
+                        protocol->onPeerClose(); // like a hang up: a websocket's onClose is called
+                    }
+                    close(false);
+                }
+            } catch (...) {
+            }
             std::lock_guard lock{event_mutex};
             finish();
-            throw;
         }
     }
 
