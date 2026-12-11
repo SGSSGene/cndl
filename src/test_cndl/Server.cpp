@@ -469,6 +469,25 @@ TEST_CASE("websocket upgrade", "[Server]") {
         REQUIRE(r);
         CHECK(r->status == 101);
     }
+    SECTION("a refused upgrade closes the connection if the client asked for it") {
+        auto request = [](std::string_view method, std::string_view path, std::string_view key) {
+            return std::string{method} + " " + std::string{path} + " HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\n"
+                   "Connection: close, Upgrade\r\nSec-WebSocket-Key: " + std::string{key}
+                   + "\r\nSec-WebSocket-Version: 13\r\n\r\n";
+        };
+        auto [status, req] = GENERATE_REF(table<int, std::string>({
+            {400, request("GET", "/ws", "abc")},     // invalid key
+            {404, request("GET", "/nope/", ws_key)}, // no websocket route
+            {405, request("POST", "/ws", ws_key)},   // not GET
+        }));
+        CAPTURE(status);
+        c.send(req);
+        auto r = c.read_response();
+        REQUIRE(r);
+        CHECK(r->status == status);
+        CHECK(r->headers["connection"] == "close");
+        CHECK(c.at_eof());
+    }
 }
 
 TEST_CASE("websocket framing", "[Server][Websocket]") {

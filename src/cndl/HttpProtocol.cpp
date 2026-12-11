@@ -39,14 +39,18 @@ bool ignore_case_cmp(std::string_view l, std::string_view r) {
 
 }
 
-ProtocolHandler::ProtocolChange connection_upgrade(Request const& request, ConnectionHandler& handler) {
+// con_close: the client asked to close the connection, which then ends if the upgrade is refused
+ProtocolHandler::ProtocolChange connection_upgrade(Request const& request, ConnectionHandler& handler, bool con_close) {
     auto const& header = request.header;
     if (header.method != "GET") {
-        // answered here (not thrown) to add the Allow header; the connection keeps speaking http
+        // answered here (not thrown) to add the Allow header; the connection keeps speaking http (unless asked to close)
         Response response{Error{405, "websocket upgrades need GET"}, handler.getDispatcher().getErrorBodyGenerator()};
         response.fields.emplace("Allow", "GET");
+        if (con_close) {
+            response.fields.emplace("Connection", "close");
+        }
         handler.write(response.serialize(header.method != "HEAD"));
-        return ProtocolHandler::ProtocolChange{};
+        return con_close ? ProtocolHandler::ProtocolChange{nullptr} : ProtocolHandler::ProtocolChange{};
     }
     if (header.version == "HTTP/1.0") {
         throw Error{400, "websocket upgrades need HTTP/1.1"}; // RFC 6455, 4.2.1
@@ -117,6 +121,7 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
             break;
         }
         bool head_request = false; // the response to a HEAD request has no body
+        bool close_requested = false; // the client asked to close the connection after this request
         try {
             if (not header) {
                 // test if there is a header in the buffer
@@ -237,11 +242,12 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                         }
                     }
                 }
+                close_requested = con_close;
                 Request request{std::move(processed_header), std::move(message)};
                 // std::cout << request.header.method << " " << request.header.url << std::endl;
                 if (con_upgrade) {
                     // an empty protocol change: answered with an http error, the connection keeps speaking http
-                    protocol_change = connection_upgrade(std::move(request), *connection_handler);
+                    protocol_change = connection_upgrade(std::move(request), *connection_handler, con_close);
                 } else {
                     // dispatch request
                     auto response = dispatcher.route(std::move(request));
@@ -260,10 +266,11 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
             }
         } catch (...) {
             // the connection closes after errors whose request framing is unknown (protocol_change set to nullptr
-            // before the throw) and after server errors; the response says so (RFC 9112, 9.6)
+            // before the throw), after server errors and when the client asked for it (e.g. a refused upgrade); the
+            // response says so (RFC 9112, 9.6)
             auto respond = [&](Error const& err) {
                 Response response{err, dispatcher.getErrorBodyGenerator()};
-                if (err.code() >= 500) {
+                if (err.code() >= 500 or close_requested) {
                     protocol_change = nullptr; // this means no further data will be passes to this connection_handler
                 }
                 if (protocol_change and not *protocol_change) {
