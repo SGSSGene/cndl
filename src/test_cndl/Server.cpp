@@ -1687,3 +1687,23 @@ TEST_CASE("a slowly but steadily reading client gets the whole response", "[Serv
     CHECK(response->body.size() == size);
     server->server.getDispatcher().removeRoute(route);
 }
+
+TEST_CASE("a handler may take longer than the timeouts", "[Server]") {
+    using namespace std::chrono_literals;
+    cndl::Limits limits;
+    limits.idle_timeout    = 200ms;
+    limits.request_timeout = 200ms;
+    auto server = std::make_unique<TestServer>(limits, 4); // the timer fires while the handler runs
+    cndl::Route<cndl::OptResponse(cndl::Request const&)> route{std::regex{"/late/"}, [](cndl::Request const&) -> cndl::OptResponse {
+        std::this_thread::sleep_for(800ms);
+        return cndl::Response{std::string_view{"late"}};
+    }};
+    server->server.getDispatcher().addRoute(route);
+    Client c{server->port};
+    c.send(get("/late/"));
+    auto response = c.read_response();
+    REQUIRE(response);
+    CHECK(response->body == "late");
+    CHECK(c.at_eof()); // the timeouts apply again afterwards
+    server->server.getDispatcher().removeRoute(route);
+}

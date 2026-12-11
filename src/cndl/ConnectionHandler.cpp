@@ -73,6 +73,9 @@ struct IdleGuard {
     simplyfile::Epoll* epoll{nullptr};
     std::atomic<bool> received{false}; // since the last tick
     std::atomic<bool> sent{false};     // since the last tick
+    // received data is being processed, e.g. by a route handler: the client is not to blame if that takes long, the
+    // http timeouts are suspended (a grace period is not)
+    std::atomic<bool> processing{false};
     int idle_ticks{0};
     int ticks_without_reply{0};
     // also count a shrinking send buffer as sending: epoll reports writability only once much of it is free, which
@@ -88,6 +91,9 @@ struct IdleGuard {
             // IO loop): remove it now; not under the mutex, rmFD must not wait for anything holding it
             lock.unlock();
             epoll->rmFD(timer, false);
+            return;
+        }
+        if (processing and not grace_period) {
             return;
         }
         bool r = received.exchange(false);
@@ -317,6 +323,10 @@ struct ConnectionHandler::Pimpl {
     // passes in_buf to the protocol
     void processInput(bool eof) {
         peer_eof = peer_eof or eof;
+        auto const guard = idle_guard.load();
+        if (guard) {
+            guard->processing = true;
+        }
         auto [consumed, prot_change] = [&]() -> ProtocolHandler::ConsumeResult {
             try {
                 return protocol->onDataReceived(ProtocolHandler::ByteView{in_buf.data(), in_buf.size()});
@@ -326,6 +336,9 @@ struct ConnectionHandler::Pimpl {
                 return {in_buf.size(), ProtocolHandler::ProtocolChange{nullptr}};
             }
         }();
+        if (guard) {
+            guard->processing = false;
+        }
         in_buf.erase(begin(in_buf), begin(in_buf)+consumed);
         // do not keep the memory of the largest request for the rest of the connection
         if (in_buf.capacity() > 64 * 1024 and in_buf.size() < in_buf.capacity() / 4) {
