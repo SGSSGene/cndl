@@ -215,7 +215,7 @@ Websocket::ConsumeResult Websocket::parseFrames(ByteView bv, std::size_t& consum
                 } else  {
                     handler->onMessage(*this, BinMessage{frag_buffer.data(), frag_buffer.size()});
                 }
-                frag_buffer.clear();
+                frag_buffer = {}; // free the memory, too
             } else if (opcode ==  OpCode::text) {
                     if (invalid_text(unmasked)) {
                         return Websocket::ConsumeResult{consumed, ProtocolChange{nullptr}};

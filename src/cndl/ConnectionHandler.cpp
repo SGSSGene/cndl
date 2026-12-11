@@ -326,6 +326,10 @@ struct ConnectionHandler::Pimpl {
             }
         }();
         in_buf.erase(begin(in_buf), begin(in_buf)+consumed);
+        // do not keep the memory of the largest request for the rest of the connection
+        if (in_buf.capacity() > 64 * 1024 and in_buf.size() < in_buf.capacity() / 4) {
+            in_buf.shrink_to_fit();
+        }
 
         if (prot_change) {
             protocol = std::move(*prot_change);

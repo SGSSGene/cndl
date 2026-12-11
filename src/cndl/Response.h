@@ -36,8 +36,8 @@ struct CookieAttributes {
     std::variant<std::monostate, struct tm, std::chrono::seconds> lifetime{std::monostate{}};
     bool http_only {false};
     bool secure {true};
-    std::optional<std::string> path;
-    std::optional<std::string> domain;
+    std::optional<std::string> path{};
+    std::optional<std::string> domain{};
 };
 
 struct Response {

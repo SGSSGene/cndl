@@ -52,7 +52,7 @@ int main() {
         server.listen(host); // listen on localhost (ipv4 and ipv6 if available)
     }
 
-    cndl::WSRoute wsroute{std::regex{R"(/(\d+)/)"}, echo_handler}; // route requests to /[number]/ to the echo_handler (onConnect will be called with the value of [number])
+    cndl::WSRoute wsroute{std::regex{R"(/(\d+)/)"}, echo_handler}; // route requests to /[number]/ to the echo_handler (onOpen will be called with the value of [number])
     server.getDispatcher().addRoute(wsroute); // hook the route to the server (you can have multiple routes from a single endpoint) 
     // run the server's ioloop (epoll). call this from as many threads as you like
     for (;;) {

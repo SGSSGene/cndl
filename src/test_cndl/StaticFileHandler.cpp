@@ -73,6 +73,17 @@ TEST_CASE("StaticFileHandler", "[StaticFileHandler]") {
             CHECK(std::string{reinterpret_cast<char const*>(serialized.data()), serialized.size()}.contains("Content-Length: 2\r\n"));
         }
     }
+    SECTION("conditions and ranges only apply to GET and HEAD") {
+        cndl::Request request;
+        request.header.method = "POST";
+        request.header.fields.emplace("range", "bytes=1-2");
+        request.header.fields.emplace("if-modified-since", "Fri, 01 Jan 2100 00:00:00 GMT");
+        auto response = handler(request, "a.txt");
+        REQUIRE(response);
+        CHECK(response->status_code == 200);
+        REQUIRE(response->message_body);
+        CHECK(response->message_body->size() == 5);
+    }
     SECTION("range forms") {
         auto get = [&](std::string const& range) {
             cndl::Request request;

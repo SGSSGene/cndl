@@ -90,7 +90,10 @@ OptResponse StaticFileHandler::operator()(Request const& request, std::string co
     response.fields.emplace("Accept-Ranges", "bytes");
     response.setContentTypeFromExtension(std::filesystem::path{resource}.extension().native());
 
-    if (auto it = request.header.fields.find("if-modified-since"); it != request.header.fields.end()) {
+    // conditions and ranges are not applied to other methods (RFC 9110, 13.1.3 and 14.2)
+    bool const get_or_head = request.header.method == "GET" or request.header.method == "HEAD";
+    if (auto it = request.header.fields.find("if-modified-since");
+        get_or_head and it != request.header.fields.end()) {
         // an invalid date is ignored (RFC 9110, 13.1.3)
         auto req_tm = parsedatestr(it->second);
         if (req_tm and timegm(&*req_tm) >= statbuf.st_mtim.tv_sec) { // the parsed date is in GMT, not local time
@@ -105,7 +108,7 @@ OptResponse StaticFileHandler::operator()(Request const& request, std::string co
     // If-Range (RFC 9110, 13.1.5): a part is only sent if the file is still the one the client has the rest of, else
     // the whole file. It must repeat Last-Modified exactly; entity tags never match, none are sent
     if (auto if_range = request.header.fields.find("if-range");
-        if_range != request.header.fields.end() and if_range->second != last_modified) {
+        not get_or_head or (if_range != request.header.fields.end() and if_range->second != last_modified)) {
         it = end;
     }
     for (; it != end; ++it) {
