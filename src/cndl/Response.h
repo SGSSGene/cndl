@@ -32,12 +32,17 @@ struct CaseInsensitiveLess {
     }
 };
 
+// SameSite attribute of a cookie; omit sends none (the browser decides, usually Lax). none_ (cross-site) needs secure
+enum class SameSite { lax, strict, none_, omit };
+
+// the defaults are the safe ones: Secure, HttpOnly (not readable by scripts) and SameSite=Lax
 struct CookieAttributes {
     std::variant<std::monostate, struct tm, std::chrono::seconds> lifetime{std::monostate{}};
-    bool http_only {false};
+    bool http_only {true};
     bool secure {true};
     std::optional<std::string> path{};
     std::optional<std::string> domain{};
+    SameSite same_site {SameSite::lax};
 };
 
 struct Response {

@@ -261,6 +261,9 @@ void Response::setCookie(std::string_view name, std::string_view value, CookieAt
         or (attributes.domain and not is_cookie_attribute_value(*attributes.domain))) {
         throw std::invalid_argument("invalid cookie path or domain");
     }
+    if (attributes.same_site == SameSite::none_ and not attributes.secure) {
+        throw std::invalid_argument("SameSite=None needs Secure");
+    }
     std::string val = std::string{name} + "=" + std::string{value};
     if (auto expires = std::get_if<struct tm>(&attributes.lifetime); expires) {
         val += "; Expires=" + mkdatestr(*expires);
@@ -279,6 +282,12 @@ void Response::setCookie(std::string_view name, std::string_view value, CookieAt
     }
     if (attributes.domain) {
         val += "; Domain="+*attributes.domain;
+    }
+    switch (attributes.same_site) {
+    case SameSite::lax:    val += "; SameSite=Lax"; break;
+    case SameSite::strict: val += "; SameSite=Strict"; break;
+    case SameSite::none_:  val += "; SameSite=None"; break;
+    case SameSite::omit:   break;
     }
 
     fields.emplace("Set-Cookie", std::move(val));

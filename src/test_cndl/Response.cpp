@@ -149,11 +149,22 @@ TEST_CASE("no body on responses that must not have one", "[Response]") {
 TEST_CASE("setCookie", "[Response]") {
     SECTION("valid cookies") {
         cndl::Response r;
-        r.setCookie("session", "abc123", {.http_only = true, .path = "/app"});
+        r.setCookie("session", "abc123", {.path = "/app"});
         r.setCookie("quoted", "\"a=b\"");
         auto s = serialize(r);
-        CHECK(s.find("Set-Cookie: session=abc123; Secure; HttpOnly; Path=/app\r\n") != std::string::npos);
-        CHECK(s.find("Set-Cookie: quoted=\"a=b\"; Secure\r\n") != std::string::npos);
+        CHECK(s.find("Set-Cookie: session=abc123; Secure; HttpOnly; Path=/app; SameSite=Lax\r\n") != std::string::npos);
+        CHECK(s.find("Set-Cookie: quoted=\"a=b\"; Secure; HttpOnly; SameSite=Lax\r\n") != std::string::npos);
+    }
+    SECTION("SameSite and HttpOnly can be changed") {
+        cndl::Response r;
+        r.setCookie("a", "1", {.http_only = false, .same_site = cndl::SameSite::strict});
+        r.setCookie("b", "2", {.same_site = cndl::SameSite::none_});
+        r.setCookie("c", "3", {.same_site = cndl::SameSite::omit});
+        auto s = serialize(r);
+        CHECK(s.find("Set-Cookie: a=1; Secure; SameSite=Strict\r\n") != std::string::npos);
+        CHECK(s.find("Set-Cookie: b=2; Secure; HttpOnly; SameSite=None\r\n") != std::string::npos);
+        CHECK(s.find("Set-Cookie: c=3; Secure; HttpOnly\r\n") != std::string::npos);
+        CHECK_THROWS_AS(r.setCookie("d", "4", {.secure = false, .same_site = cndl::SameSite::none_}), std::invalid_argument);
     }
     SECTION("input that could add attributes or cookies is refused") {
         cndl::Response r;
