@@ -176,3 +176,24 @@ TEST_CASE("StaticFileHandler does not follow symlinks out of the base dir", "[St
     CHECK_FALSE(handler.can_serve_resource("file_link"));
     CHECK(status_of(handler, "sub/inner_link") == 200); // stays inside
 }
+
+TEST_CASE("StaticFileHandler hides dotfiles unless asked to serve them", "[StaticFileHandler]") {
+    TempDir root;
+    std::ofstream{root.path / ".env"} << "x";
+    std::ofstream{root.path / "visible.txt"} << "x";
+    std::filesystem::create_directory(root.path / ".well-known");
+    std::ofstream{root.path / ".well-known" / "a.txt"} << "x";
+    std::filesystem::create_directory(root.path / "dir");
+    std::ofstream{root.path / "dir" / ".hidden"} << "x";
+
+    cndl::StaticFileHandler handler{root.path};
+    CHECK(status_of(handler, "visible.txt") == 200);
+    CHECK(status_of(handler, ".env") == 404);
+    CHECK(status_of(handler, ".well-known/a.txt") == 404);
+    CHECK(status_of(handler, "dir/.hidden") == 404);
+    CHECK_FALSE(handler.can_serve_resource(".env"));
+
+    cndl::StaticFileHandler open_handler{root.path, true};
+    CHECK(status_of(open_handler, ".env") == 200);
+    CHECK(status_of(open_handler, ".well-known/a.txt") == 200);
+}

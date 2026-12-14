@@ -5,6 +5,7 @@
 
 #include <simplyfile/FileDescriptor.h>
 
+#include <algorithm>
 #include <charconv>
 #include <filesystem>
 #include <limits>
@@ -36,6 +37,11 @@ auto safe_join(std::string const& resource) -> std::optional<std::filesystem::pa
         return std::nullopt;
     }
     return rel;
+}
+
+// whether a component of the path is hidden: starts with '.'
+bool is_hidden(std::filesystem::path const& rel) {
+    return std::ranges::any_of(rel, [](auto const& part) { return part.native().starts_with('.'); });
 }
 
 // opens base_dir/rel if it is a regular file. Symlinks may not lead out of base_dir (RESOLVE_BENEATH)
@@ -86,13 +92,14 @@ auto split_range(std::string_view value) -> std::optional<std::pair<std::string_
 
 }
 
-StaticFileHandler::StaticFileHandler(std::filesystem::path bd)
+StaticFileHandler::StaticFileHandler(std::filesystem::path bd, bool i_serve_hidden)
     : base_dir{std::move(bd)}
+    , serve_hidden{i_serve_hidden}
 {}
 
 OptResponse StaticFileHandler::operator()(Request const& request, std::string const& resource) const {
     auto path = safe_join(resource);
-    if (not path) {
+    if (not path or (not serve_hidden and is_hidden(*path))) {
         throw cndl::Error(404);
     }
     struct stat statbuf;
@@ -191,7 +198,7 @@ OptResponse StaticFileHandler::operator()(Request const& request, std::string co
 
 bool StaticFileHandler::can_serve_resource(std::string const& resource) const {
     auto path = safe_join(resource);
-    if (not path) {
+    if (not path or (not serve_hidden and is_hidden(*path))) {
         return false;
     }
     struct stat statbuf;
