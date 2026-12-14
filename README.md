@@ -88,6 +88,12 @@ A websocket upgrade goes to the first `WSRoute`, in the order they were added, w
 `canOpen` accepts it. Websocket subprotocols (`Sec-WebSocket-Protocol`) are not supported: the upgrade response never
 names one, and browsers refuse a connection for which the client asked for a subprotocol.
 
+## Request bodies
+
+A request body needs a `Content-Length`; a request with a `Transfer-Encoding` (e.g. `chunked`, as sent by clients that
+stream a body of unknown length) is answered with 501, and the connection is closed. Responses are always sent whole,
+with a `Content-Length`.
+
 ## Limits and timeouts
 
 Each `cndl::Server` has `cndl::Limits` (`src/cndl/Limits.h`): maximum header, URL, body and websocket message sizes,

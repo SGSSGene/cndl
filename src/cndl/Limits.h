@@ -13,7 +13,7 @@ struct Limits {
     // the request target (else 414). Routes match it with std::regex, which (libstdc++ up to GCC 15) recurses per
     // character and overflows the stack for long input: keep this small
     std::size_t max_url_size       = 8 * 1024;
-    std::size_t max_body_size      = 16 * 1024 * 1024; // Content-Length of a request (else 413)
+    std::size_t max_body_size      = 16 * 1024 * 1024; // Content-Length of a request (else 413); chunked bodies are not supported
     std::size_t max_message_size   = 16 * 1024 * 1024; // a (reassembled) websocket message (else closed with 1009)
     std::size_t max_read_per_event = 64 * 1024;        // read from one connection at a time, for fairness
     std::size_t max_queued_output  = 1024 * 1024;      // reading pauses while this much output is queued

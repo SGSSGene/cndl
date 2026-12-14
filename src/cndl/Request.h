@@ -37,7 +37,7 @@ struct Request {
 
         BodyArgMap body_args;    // arguments that were passed via multipart/form-data
 
-        std::size_t content_length{0};
+        std::size_t content_length{0}; // requests with a Transfer-Encoding (chunked) are refused, see parse_header
     };
 
     using MessageBody = std::vector<std::byte>;
