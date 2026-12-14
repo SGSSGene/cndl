@@ -48,7 +48,7 @@ bool has_list_token(FieldMap const& fields, std::string const& name, std::string
 
 // only websocket upgrades are supported; any other upgrade offer (e.g. h2c from curl --http2) is ignored and the
 // request is answered as usual (RFC 9110, 7.8)
-bool offers_websocket(Request::Header::FieldMap const& fields) {
+bool offers_websocket(Request::Header::HeaderFieldMap const& fields) {
     return has_list_token(fields, "connection", "upgrade"sv, ",;"sv)
            and has_list_token(fields, "upgrade", "websocket"sv, ","sv);
 }

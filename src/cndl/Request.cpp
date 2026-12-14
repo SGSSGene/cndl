@@ -149,8 +149,8 @@ bool is_valid_host(std::string_view host) {
 }
 }
 
-Request::Header::FieldMap parse_fields(std::string_view fields) {
-    Request::Header::FieldMap fields_map;
+Request::Header::HeaderFieldMap parse_fields(std::string_view fields) {
+    Request::Header::HeaderFieldMap fields_map;
     std::string_view illegal_chars{" \t\r\n"};
     std::size_t pos{0};
     while (pos < fields.size()) {

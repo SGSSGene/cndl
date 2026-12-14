@@ -283,3 +283,12 @@ TEST_CASE("readMultipartBody", "[Request]") {
         CHECK_THROWS(cndl::readMultipartBody("--XY\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nx", "XY"));
     }
 }
+
+TEST_CASE("header fields are found independent of the case of the name", "[Request]") {
+    auto h = cndl::parse_header("GET / HTTP/1.1\r\nHost: h\r\nContent-Type: text/plain\r\nX-Y: 1\r\n");
+    CHECK(h.fields.find("Content-Type")->second == "text/plain");
+    CHECK(h.fields.find("content-type")->second == "text/plain");
+    CHECK(h.fields.find("x-Y")->second == "1");
+    CHECK(h.fields.count("HOST") == 1);
+    CHECK(h.fields.find("Content-Typ") == h.fields.end());
+}

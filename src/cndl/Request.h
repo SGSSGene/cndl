@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <limits>
 #include <map>
@@ -14,9 +15,33 @@
 
 namespace cndl {
 
+// header field names are case-insensitive (RFC 9110, 5.1); ASCII only, independent of the locale
+struct CaseInsensitiveHash {
+    using is_transparent = void;
+    std::size_t operator()(std::string_view s) const noexcept {
+        std::size_t h = 14695981039346656037ull; // FNV-1a
+        for (unsigned char c : s) {
+            h = (h ^ ((c >= 'A' and c <= 'Z') ? c + ('a' - 'A') : c)) * 1099511628211ull;
+        }
+        return h;
+    }
+};
+struct CaseInsensitiveEqual {
+    using is_transparent = void;
+    bool operator()(std::string_view l, std::string_view r) const noexcept {
+        auto lower = [](unsigned char c) { return (c >= 'A' and c <= 'Z') ? c + ('a' - 'A') : c; };
+        return l.size() == r.size() and std::equal(l.begin(), l.end(), r.begin(), [&](char a, char b) {
+            return lower(a) == lower(b);
+        });
+    }
+};
+
 struct Request {
     struct Header {
+        // names are case-sensitive (e.g. of url_args); the header fields use HeaderFieldMap
         using FieldMap = std::unordered_multimap<std::string, std::string>;
+        // the header fields: found independent of the case of the name (the names are stored in lower case)
+        using HeaderFieldMap = std::unordered_multimap<std::string, std::string, CaseInsensitiveHash, CaseInsensitiveEqual>;
 
         struct BodyArg {
             FieldMap fields;
@@ -33,7 +58,7 @@ struct Request {
         std::string version;
 
         std::map<std::string, std::string> cookies;
-        FieldMap fields;
+        HeaderFieldMap fields;
         FieldMap url_args;
 
         BodyArgMap body_args;    // arguments that were passed via multipart/form-data
@@ -54,7 +79,7 @@ using FieldVal  = std::variant<std::string, KV_Pair>;
 std::vector<FieldVal> extractFieldVals(std::string_view str, std::string_view delimiter=";,", bool quoted_strings=true);
 
 std::string url_unescape(std::string_view str);
-Request::Header::FieldMap parse_fields(std::string_view fields);
+Request::Header::HeaderFieldMap parse_fields(std::string_view fields);
 // more than max_parts parts: Error 413
 Request::Header::BodyArgMap readMultipartBody(std::string_view body, std::string_view boundary,
                                               std::size_t max_parts = std::numeric_limits<std::size_t>::max());
