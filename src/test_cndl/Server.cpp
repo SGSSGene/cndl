@@ -1815,3 +1815,36 @@ TEST_CASE("auto ping does not drop a peer that is receiving a large message", "[
     CHECK(total >= size + 10);
     server->server.getDispatcher().removeRoute(route);
 }
+
+TEST_CASE("small websocket messages in a row are not delayed", "[Server][Websocket]") {
+    using namespace std::chrono_literals;
+    struct Twice : cndl::WebsocketHandler {
+        void onOpen(cndl::Request const&, cndl::Websocket&) {}
+        void onMessage(cndl::Websocket& ws, AnyMessage) override {
+            ws.send(TextMessage{"a"});
+            ws.send(TextMessage{"b"}); // would wait for the peer's ACK of "a" with Nagle's algorithm
+        }
+    };
+    Twice handler; // outlives the server
+    auto server = std::make_unique<TestServer>();
+    cndl::WSRoute<Twice> route{std::regex{"/twice"}, handler};
+    server->server.getDispatcher().addRoute(route);
+    Client c{server->port};
+    c.send(upgrade_request(ws_key, "/twice"));
+    auto r = c.read_response();
+    REQUIRE(r);
+    REQUIRE(r->status == 101);
+
+    constexpr int rounds = 10;
+    auto const start = std::chrono::steady_clock::now();
+    for (int i{0}; i < rounds; ++i) {
+        c.send(frame(op_text, "x"));
+        auto first = read_frame(c);
+        auto second = read_frame(c);
+        REQUIRE(first);
+        REQUIRE(second);
+    }
+    // about 40 ms per round (400 ms) with the delay, well below a millisecond without
+    CHECK(std::chrono::steady_clock::now() - start < 300ms);
+    server->server.getDispatcher().removeRoute(route);
+}

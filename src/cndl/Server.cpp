@@ -16,6 +16,8 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -138,6 +140,11 @@ struct Server::Pimpl {
                 std::optional<simplyfile::ClientSocket> client{std::in_place, client_fd, peer};
                 try {
                     client->setFlags(O_NONBLOCK);
+                    // each response and websocket frame is written at once, nothing is gained by waiting for more:
+                    // Nagle's algorithm would hold a small one back until the peer's (delayed) ACK for the previous.
+                    // Best effort, e.g. unix sockets have no such option
+                    int const on = 1;
+                    ::setsockopt(client_fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
 
                     int fd = *client;
                     auto connection_limits = [&] {
