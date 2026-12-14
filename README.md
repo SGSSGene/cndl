@@ -84,6 +84,8 @@ An HTTP request goes to the route whose regex matches the whole path and whose m
 is served by `GET` routes); if several match, the most specific one wins (the one whose capture groups match the
 fewest characters). The capture groups become the handler's parameters: `std::string`, `std::string_view` or any
 number type (`int`, `unsigned`, `std::size_t`, `double`, ...); a capture that does not convert gives 404.
+Routes match the percent-decoded path. A request whose path contains an encoded slash (`%2F`) is refused with 400, so a
+capture can never contain more segments than the pattern allows; in the query string it is ordinary data.
 A websocket upgrade goes to the first `WSRoute`, in the order they were added, whose regex matches and whose
 `canOpen` accepts it. Websocket subprotocols (`Sec-WebSocket-Protocol`) are not supported: the upgrade response never
 names one, and browsers refuse a connection for which the client asked for a subprotocol.

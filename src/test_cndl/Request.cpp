@@ -166,6 +166,17 @@ TEST_CASE("parse_header", "[Request]") {
     }
 }
 
+TEST_CASE("an encoded slash in the path is refused", "[Request]") {
+    for (auto const* target : {"/a%2Fb", "/a%2fb", "/%2f..%2f", "/a%2Fb?x=1"}) {
+        CAPTURE(target);
+        CHECK(error_code([&] { cndl::parse_header(std::string{"GET "} + target + " HTTP/1.1\r\nHost: h\r\n"); }) == 400);
+    }
+    // in the query it is only data
+    auto h = cndl::parse_header("GET /a?x=b%2Fc HTTP/1.1\r\nHost: h\r\n");
+    CHECK(h.url_args.find("x")->second == "b/c");
+    CHECK(cndl::parse_header("GET /a%20b HTTP/1.1\r\nHost: h\r\n").resource == "/a b");
+}
+
 TEST_CASE("the Host header", "[Request]") {
     auto error_code = [](std::string const& host) {
         try {

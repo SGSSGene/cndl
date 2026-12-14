@@ -256,7 +256,13 @@ Request::Header parse_header(std::string_view request) {
     header.method = method;
     header.url = url_unescape(raw_url);
     // split off the query before unescaping, an encoded '?' (%3F) belongs to the path
-    header.resource = url_unescape(raw_url.substr(0, raw_url.find('?')));
+    auto const raw_path = raw_url.substr(0, raw_url.find('?'));
+    // an encoded slash would be taken for a path separator by the routes (and file lookups) once decoded; it is refused,
+    // like web servers do by default
+    if (to_lower(raw_path).find("%2f") != std::string::npos) {
+        throw Error(400, "encoded slash in request path");
+    }
+    header.resource = url_unescape(raw_path);
     if (header.resource.find('\0') != std::string::npos) {
         // no valid path contains it, and it would end the path for any C api (e.g. "/a.txt%00.png" opening "a.txt")
         throw Error(400, "NUL in request path");
