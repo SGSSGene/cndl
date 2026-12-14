@@ -1998,3 +1998,38 @@ TEST_CASE("setAutoPing under an application lock does not deadlock with the ping
     REQUIRE(o);
     server->server.getDispatcher().removeRoute(route);
 }
+
+TEST_CASE("destroying a websocket while a replaced auto ping callback still runs", "[Server][Websocket]") {
+    using namespace std::chrono_literals;
+    // the timeout callback of the first auto ping blocks in onClose; the application replaces the auto ping meanwhile
+    // (without waiting for it) and the peer goes away, so the Websocket is destroyed while the callback runs on
+    struct Racing : cndl::WebsocketHandler {
+        std::mutex mutex;
+        std::atomic<int> closes{0};
+        void onOpen(cndl::Request const&, cndl::Websocket& ws) { ws.setAutoPing(10ms, 50ms); }
+        void onMessage(cndl::Websocket& ws, AnyMessage) override {
+            std::lock_guard lock{mutex};
+            std::this_thread::sleep_for(200ms);
+            ws.setAutoPing(1h, 1h);
+        }
+        void onClose(cndl::Websocket&) override { std::lock_guard lock{mutex}; ++closes; }
+    };
+    Racing handler; // outlives the server
+    auto server = std::make_unique<TestServer>(cndl::Limits{}, 3);
+    cndl::WSRoute<Racing> route{std::regex{"/racing"}, handler};
+    server->server.getDispatcher().addRoute(route);
+    {
+        Client c{server->port};
+        c.send(upgrade_request(ws_key, "/racing"));
+        auto r = c.read_response();
+        REQUIRE(r);
+        REQUIRE(r->status == 101);
+        std::this_thread::sleep_for(20ms);
+        c.send(frame(op_text, "go"));
+        for (int i{0}; i < 200 and handler.closes == 0; ++i) {
+            std::this_thread::sleep_for(10ms);
+        }
+    }
+    CHECK(handler.closes == 1);
+    server->server.getDispatcher().removeRoute(route);
+}

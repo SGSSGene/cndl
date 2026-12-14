@@ -296,6 +296,21 @@ Websocket::~Websocket() {
         api_cv.wait(lock, [&] { return api_calls == 0; });
     }
     stopAutoPing();
+    // a callback of an auto ping that was replaced meanwhile may still use this Websocket
+    std::unique_lock lock{running_callbacks->mutex};
+    running_callbacks->cv.wait(lock, [&] { return running_callbacks->count == 0; });
+}
+
+Websocket::CallbackScope::CallbackScope(std::shared_ptr<RunningCallbacks> r) : running{std::move(r)} {
+    std::lock_guard lock{running->mutex};
+    ++running->count;
+}
+
+Websocket::CallbackScope::~CallbackScope() {
+    std::lock_guard lock{running->mutex};
+    if (--running->count == 0) {
+        running->cv.notify_all();
+    }
 }
 
 Websocket::ApiCall::ApiCall(Websocket& i_ws) : ws{i_ws} {
@@ -529,7 +544,8 @@ void Websocket::setAutoPing(std::chrono::milliseconds ping_interval, std::chrono
     state->owner = this;
     state->loop  = &loop;
 
-    loop.addFD(state->timeout_timer, [state, timeout](int){
+    loop.addFD(state->timeout_timer, [state, timeout, running = running_callbacks](int){
+        CallbackScope scope{running}; // first: counted before the mutex is taken, see stopAutoPing
         std::lock_guard lock{state->mutex};
         StopFinisher finisher{*state};
         if (not state->owner or state->stopped) {
@@ -552,7 +568,8 @@ void Websocket::setAutoPing(std::chrono::milliseconds ping_interval, std::chrono
         owner.connection_handler->shutdown(owner.connection_handler->getLimits().close_timeout);
     }, EPOLLIN|EPOLLET, "cndl::ping_timeout");
 
-    loop.addFD(state->ping_timer, [state, timeout](int){
+    loop.addFD(state->ping_timer, [state, timeout, running = running_callbacks](int){
+        CallbackScope scope{running};
         std::lock_guard lock{state->mutex};
         StopFinisher finisher{*state};
         state->ping_timer.getElapsed(); // clear the ping timer

@@ -166,6 +166,20 @@ private:
         PingTimers() {}
     };
     std::shared_ptr<PingTimers> auto_ping;
+    // timer callbacks that run, also of auto pings that were replaced without waiting (see stopAutoPing): ~Websocket
+    // waits for them, they use the Websocket
+    struct RunningCallbacks {
+        std::mutex mutex;
+        std::condition_variable cv;
+        int count{0};
+    };
+    std::shared_ptr<RunningCallbacks> running_callbacks{std::make_shared<RunningCallbacks>()};
+    // counts a timer callback, from its start (before it takes PingTimers::mutex) to its end
+    struct CallbackScope {
+        explicit CallbackScope(std::shared_ptr<RunningCallbacks> r);
+        ~CallbackScope();
+        std::shared_ptr<RunningCallbacks> running;
+    };
     // wait: wait for a running timer callback. Not from application threads: the callback may be in onClose, waiting for
     // a lock the caller holds. Then the callback finishes the stop itself (the Websocket is alive: the caller uses it)
     void stopAutoPing(bool wait = true);
