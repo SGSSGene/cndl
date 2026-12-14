@@ -160,12 +160,25 @@ private:
         Websocket* owner{nullptr};
         simplyfile::Epoll* loop{nullptr};
         bool awaiting_pong{false}; // a ping was sent and its timeout runs; no further ping until the pong arrives
+        std::atomic<bool> stopped{false}; // stop requested while a callback ran: the callback finishes the stop
         std::recursive_mutex mutex{}; // recursive: a timer callback holding it may call close(), which stops auto ping
 
         PingTimers() {}
     };
     std::shared_ptr<PingTimers> auto_ping;
-    void stopAutoPing();
+    // wait: wait for a running timer callback. Not from application threads: the callback may be in onClose, waiting for
+    // a lock the caller holds. Then the callback finishes the stop itself (the Websocket is alive: the caller uses it)
+    void stopAutoPing(bool wait = true);
+    static void finishStop(PingTimers& state);
+    // in a timer callback, declared after its lock guard: finishes a stop that was requested while it ran
+    struct StopFinisher {
+        PingTimers& state;
+        ~StopFinisher() {
+            if (state.stopped) {
+                finishStop(state);
+            }
+        }
+    };
 };
 
 struct WebsocketHandler {

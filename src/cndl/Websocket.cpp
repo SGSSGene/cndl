@@ -348,13 +348,25 @@ void Websocket::setUpgradeRequest(Request const& request) {
     to.url_args  = from.url_args;
 }
 
-void Websocket::stopAutoPing() {
+void Websocket::stopAutoPing(bool wait) {
     if (not auto_ping) {
         return;
     }
     auto state = std::move(auto_ping);
     // waits for a running timer callback (which holds the mutex while using owner) to finish
-    std::lock_guard lock{state->mutex};
+    state->stopped = true; // before the lock is tried: a callback holding it sees this when it is done
+    std::unique_lock lock{state->mutex, std::defer_lock};
+    if (wait) {
+        lock.lock();
+    } else if (not lock.try_lock()) {
+        return; // the running callback finishes the stop (see the header)
+    }
+    finishStop(*state);
+}
+
+void Websocket::finishStop(PingTimers& state_ref) {
+    auto* state = &state_ref;
+    state->stopped = false;
     state->owner = nullptr;
     // the timers are not removed from the IO loop here: this also runs while the loop is destroyed (it destroys the
     // remaining connections), and must not use it then. Instead both timers fire right away and remove themselves
@@ -505,7 +517,7 @@ bool Websocket::sendClose(BinMessage payload) {
 
 void Websocket::setAutoPing(std::chrono::milliseconds ping_interval, std::chrono::milliseconds timeout) {
     auto& loop = connection_handler->getIOLoop();
-    stopAutoPing();
+    stopAutoPing(false); // called by the application, possibly holding locks that onClose takes
 
     // like Server::setLimits: "never" (e.g. milliseconds::max()) would overflow in the finer units of the timers
     constexpr std::chrono::milliseconds longest = std::chrono::years{10};
@@ -517,12 +529,10 @@ void Websocket::setAutoPing(std::chrono::milliseconds ping_interval, std::chrono
     state->owner = this;
     state->loop  = &loop;
 
-    std::lock_guard lock{state->mutex};
-    state->ping_timer.reset(ping_interval);
-
     loop.addFD(state->timeout_timer, [state, timeout](int){
         std::lock_guard lock{state->mutex};
-        if (not state->owner) {
+        StopFinisher finisher{*state};
+        if (not state->owner or state->stopped) {
             state->loop->rmFD(state->timeout_timer, false); // auto ping was stopped, see stopAutoPing
             return;
         }
@@ -544,8 +554,9 @@ void Websocket::setAutoPing(std::chrono::milliseconds ping_interval, std::chrono
 
     loop.addFD(state->ping_timer, [state, timeout](int){
         std::lock_guard lock{state->mutex};
+        StopFinisher finisher{*state};
         state->ping_timer.getElapsed(); // clear the ping timer
-        if (not state->owner) {
+        if (not state->owner or state->stopped) {
             state->loop->rmFD(state->ping_timer, false); // auto ping was stopped, see stopAutoPing
             return;
         }
@@ -559,6 +570,9 @@ void Websocket::setAutoPing(std::chrono::milliseconds ping_interval, std::chrono
         state->owner->ping("ping?");
     }, EPOLLIN|EPOLLET, "cndl::ping");
 
+    // armed last, without the mutex: the new state is not reachable by anyone else before (and the callbacks, which
+    // lock it, may call user code, see stopAutoPing)
+    state->ping_timer.reset(ping_interval);
     auto_ping = std::move(state);
 }
 
