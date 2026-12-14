@@ -380,6 +380,11 @@ Request::Header::BodyArgMap readMultipartBody(std::string_view body, std::string
     using namespace std::string_view_literals;
     Request::Header::BodyArgMap body_args;
 
+    // 1 to 70 characters (RFC 2046, 5.1.1): an empty one would take any "CRLF--" in a part for a delimiter
+    if (boundary.empty() or boundary.size() > 70) {
+        throw Error(400, "invalid boundary in multipart body");
+    }
+
     // a delimiter is CRLF "--" boundary (RFC 2046), the first one may start at the very beginning of the body
     std::string const delimiter = "\r\n--" + std::string{boundary};
     std::size_t start{};

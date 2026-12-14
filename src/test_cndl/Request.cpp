@@ -227,6 +227,14 @@ TEST_CASE("backslashes in a multipart file name", "[Request]") {
     CHECK(args.find("f")->second.fields.find("filename")->second == R"(a\b)");
 }
 
+TEST_CASE("the length of the multipart boundary is limited", "[Request]") {
+    CHECK(error_code([&] { cndl::readMultipartBody("\r\n--\r\n", ""); }) == 400);
+    auto const too_long = std::string(71, 'b');
+    CHECK(error_code([&] { cndl::readMultipartBody("--" + too_long + "--", too_long); }) == 400);
+    auto const longest = std::string(70, 'b');
+    CHECK(cndl::readMultipartBody("--" + longest + "--", longest).empty());
+}
+
 TEST_CASE("the number of parts of a multipart body is limited", "[Request]") {
     auto body = [](int parts) {
         std::string result;
