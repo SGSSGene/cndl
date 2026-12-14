@@ -88,6 +88,13 @@ A websocket upgrade goes to the first `WSRoute`, in the order they were added, w
 `canOpen` accepts it. Websocket subprotocols (`Sec-WebSocket-Protocol`) are not supported: the upgrade response never
 names one, and browsers refuse a connection for which the client asked for a subprotocol.
 
+Websocket upgrades are **not** checked against the `Origin` header: browsers send cookies with a cross-site websocket
+upgrade, so a page of any site could open a connection with the user's credentials (cross-site WebSocket hijacking).
+Check it in `canOpen`, which gets the complete upgrade request (`onOpen` and the later callbacks only see the method,
+path, URL and URL arguments), and refuse with `false`, e.g.
+`auto origin = request.header.fields.find("origin"); return origin != request.header.fields.end() and origin->second == "https://example.org";`
+(clients that are no browsers send no `Origin`).
+
 ## Request bodies
 
 A request body needs a `Content-Length`; a request with a `Transfer-Encoding` (e.g. `chunked`, as sent by clients that
