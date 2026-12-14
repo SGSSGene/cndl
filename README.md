@@ -130,7 +130,9 @@ Change them with `server.setLimits(...)`; they apply to connections accepted aft
 - **Routes**: `removeRoute()` waits until running handlers of that route have returned, so a route may be destroyed
   right after it. A route may also remove itself from within its own handler (or `canOpen`/`onOpen`), but then
   `removeRoute()` does not wait, not even for other threads running the same route: do not destroy it there. Before
-  destroying it later, call `removeRoute()` again from outside its handlers, which waits. A `WebsocketHandler` given
+  destroying it later, call `removeRoute()` again from outside its handlers, which waits. A handler must not remove *another* route
+  either: that waits for the other route's running handlers, so two routes that remove each other from their handlers
+  can deadlock. A `WebsocketHandler` given
   to a `WSRoute` must outlive the websockets it handles, unless it is passed to `Websocket::setHandler` as a
   `std::shared_ptr`.
 
