@@ -47,6 +47,10 @@ struct ConnectionHandler {
     // synchronously
     void shutdown(std::chrono::milliseconds grace);
 
+    // calls cb from the connection's next IO event (on its IO thread) instead of right away, after the output queued
+    // before. Not called if the connection is closed by then. Safe from any thread
+    void post(AfterSentCB cb);
+
     // drops the connection if the peer takes none of the queued output for about timeout (until shutdown() is called,
     // which replaces this deadline). Safe from any thread
     void closeIfStalled(std::chrono::milliseconds timeout);

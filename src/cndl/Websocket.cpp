@@ -59,9 +59,14 @@ thread_local RunningCallback* running_callback{nullptr};
 // send() calls the callback right away if the frame was sent at once. A callback that sends the next frame would thus
 // call the next callback from within itself, and so on until the stack overflows: while a callback of a websocket runs,
 // further ones of that websocket are only queued, and called one after another once it returned.
-// None is called once the websocket is closed (it may be destroyed then: ws only identifies it, and is not used)
-void call_after_sent(Websocket const* ws, std::atomic<bool> const& closed, Websocket::AfterSentCB cb) {
-    if (closed) {
+// If that goes on (callbacks that send the next frame to a peer that keeps up never end), the IO thread would never
+// get back to the connection's input: after some, the rest is called from the connection's next IO event.
+// None is called once the websocket is closed (it may be destroyed then: ws only identifies it, and is not used; ch
+// outlives it)
+constexpr int max_callbacks_in_a_row = 64;
+void call_after_sent(Websocket const* ws, ConnectionHandler* ch, std::shared_ptr<std::atomic<bool>> const& closed,
+                     Websocket::AfterSentCB cb) {
+    if (*closed) {
         return;
     }
     for (auto* running = running_callback; running; running = running->outer) {
@@ -75,11 +80,19 @@ void call_after_sent(Websocket const* ws, std::atomic<bool> const& closed, Webso
     } frame{{ws, running_callback}};
     running_callback = &frame;
     cb();
+    int calls{1};
     while (not frame.nested.empty()) {
         auto next = std::move(frame.nested.front());
         frame.nested.pop_front();
-        if (not closed) {
+        if (*closed) {
+            continue;
+        }
+        if (++calls <= max_callbacks_in_a_row) {
             next();
+        } else {
+            ch->post([ws, ch, closed, next = std::move(next)]() mutable {
+                call_after_sent(ws, ch, closed, std::move(next));
+            });
         }
     }
 }
@@ -351,9 +364,9 @@ void Websocket::send(BinMessage message, OpCode opcode, bool fin, AfterSentCB on
     auto deferred = on_after_sent ? std::make_shared<Deferred>(std::move(on_after_sent)) : nullptr;
     AfterSentCB on_sent;
     if (deferred) {
-        on_sent = [deferred, this, is_closed = closed] {
+        on_sent = [deferred, this, ch = connection_handler, is_closed = closed] {
             if (int expected{0}; not deferred->state.compare_exchange_strong(expected, 2)) {
-                call_after_sent(this, *is_closed, std::move(deferred->cb));
+                call_after_sent(this, ch, is_closed, std::move(deferred->cb));
             }
         };
     }
@@ -366,7 +379,7 @@ void Websocket::send(BinMessage message, OpCode opcode, bool fin, AfterSentCB on
         writeFrame(message, opcode, fin, std::move(on_sent));
     }
     if (int expected{0}; deferred and not deferred->state.compare_exchange_strong(expected, 1)) {
-        call_after_sent(this, *closed, std::move(deferred->cb));
+        call_after_sent(this, connection_handler, closed, std::move(deferred->cb));
     }
 }
 

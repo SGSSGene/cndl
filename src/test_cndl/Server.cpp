@@ -1735,3 +1735,47 @@ TEST_CASE("content types and upgrade offers that are left alone", "[Server]") {
         CHECK(r->status == 404);
     }
 }
+
+TEST_CASE("an endless stream from after-sent callbacks does not block the connection's input", "[Server][Websocket]") {
+    using namespace std::chrono_literals;
+    struct Endless : cndl::WebsocketHandler {
+        std::string const chunk = std::string(100, 'x'); // small: sent right away, as long as the peer keeps up
+        std::atomic<bool> stop{false};
+        std::atomic<bool> closed{false};
+        void pump(cndl::Websocket& ws) {
+            if (not stop) {
+                ws.send(TextMessage{chunk}, [this, &ws] { pump(ws); });
+            }
+        }
+        void onOpen(cndl::Request const&, cndl::Websocket&) {}
+        void onMessage(cndl::Websocket& ws, AnyMessage) override { pump(ws); }
+        void onClose(cndl::Websocket&) override { closed = true; }
+    };
+    Endless handler; // outlives the server
+    auto server = std::make_unique<TestServer>();
+    cndl::WSRoute<Endless> route{std::regex{"/endless"}, handler};
+    server->server.getDispatcher().addRoute(route);
+    Client c{server->port};
+    c.send(upgrade_request(ws_key, "/endless"));
+    auto r = c.read_response();
+    REQUIRE(r);
+    REQUIRE(r->status == 101);
+
+    c.send(frame(op_text, "go"));
+    std::atomic<bool> stop_reading{false};
+    std::thread reader{[&] { // keeps up with the stream
+        char buf[65536];
+        while (not stop_reading and ::recv(c.fd, buf, sizeof(buf), 0) > 0) {
+        }
+    }};
+    std::this_thread::sleep_for(100ms);
+    c.send(frame(op_close, "\x03\xe8")); // the server has to read this while it is streaming
+    for (auto const start = std::chrono::steady_clock::now(); not handler.closed and std::chrono::steady_clock::now() - start < 3s;) {
+        std::this_thread::sleep_for(10ms);
+    }
+    CHECK(handler.closed);
+    handler.stop = true; // else the stream goes on, if it was not stopped
+    stop_reading = true;
+    reader.join();
+    server->server.getDispatcher().removeRoute(route);
+}

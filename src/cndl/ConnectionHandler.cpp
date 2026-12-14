@@ -522,6 +522,16 @@ struct ConnectionHandler::Pimpl {
         replaceIdleGuard(grace, false);
     }
 
+    void post(AfterSentCB cb) {
+        std::lock_guard lock{transmit_job_mutex};
+        if (not con.valid()) {
+            return;
+        }
+        // a job without data, queued behind the others: the callback is due when it is flushed, from the IO event
+        transmit_jobs.emplace_back(ByteBuf{}, 0U, std::move(cb));
+        epoll.modFD(con, armFlags(true));
+    }
+
     void closeIfStalled(std::chrono::milliseconds timeout) {
         std::lock_guard lock{transmit_job_mutex};
         if (con.valid()) {
@@ -566,6 +576,10 @@ void ConnectionHandler::close(bool blocking) {
 
 void ConnectionHandler::shutdown(std::chrono::milliseconds grace) {
     pimpl->shutdown(grace);
+}
+
+void ConnectionHandler::post(AfterSentCB cb) {
+    pimpl->post(std::move(cb));
 }
 
 void ConnectionHandler::closeIfStalled(std::chrono::milliseconds timeout) {
