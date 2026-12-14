@@ -92,9 +92,10 @@ auto split_range(std::string_view value) -> std::optional<std::pair<std::string_
 
 }
 
-StaticFileHandler::StaticFileHandler(std::filesystem::path bd, bool i_serve_hidden)
+StaticFileHandler::StaticFileHandler(std::filesystem::path bd, bool i_serve_hidden, std::size_t i_max_response_size)
     : base_dir{std::move(bd)}
     , serve_hidden{i_serve_hidden}
+    , max_response_size{std::min<std::size_t>(i_max_response_size, 0x7ffff000)} // more is not read by one pread
 {}
 
 OptResponse StaticFileHandler::operator()(Request const& request, std::string const& resource) const {
@@ -179,6 +180,10 @@ OptResponse StaticFileHandler::operator()(Request const& request, std::string co
             }
             break;
         }
+    }
+
+    if (end_offset - start_offset > max_response_size) {
+        throw cndl::Error(413, "file too large, request a smaller range");
     }
 
     if (request.header.method == "HEAD") {

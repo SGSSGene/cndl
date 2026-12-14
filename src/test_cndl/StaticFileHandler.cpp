@@ -197,3 +197,20 @@ TEST_CASE("StaticFileHandler hides dotfiles unless asked to serve them", "[Stati
     CHECK(status_of(open_handler, ".env") == 200);
     CHECK(status_of(open_handler, ".well-known/a.txt") == 200);
 }
+
+TEST_CASE("StaticFileHandler refuses responses above max_response_size", "[StaticFileHandler]") {
+    TempDir root;
+    std::ofstream{root.path / "big.txt"} << std::string(100, 'x');
+    cndl::StaticFileHandler handler{root.path, false, 50};
+    CHECK(status_of(handler, "big.txt") == 413);
+
+    cndl::Request request;
+    request.header.method = "GET";
+    request.header.fields.emplace("range", "bytes=0-49");
+    auto response = handler(request, "big.txt");
+    REQUIRE(response);
+    CHECK(response->status_code == 206);
+    CHECK(response->message_body->size() == 50);
+
+    CHECK(status_of(cndl::StaticFileHandler{root.path, false, 100}, "big.txt") == 200);
+}
