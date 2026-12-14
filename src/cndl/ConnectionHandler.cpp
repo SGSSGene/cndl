@@ -11,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <limits>
 #include <mutex>
 #include <utility>
@@ -125,6 +126,10 @@ struct ConnectionHandler::Pimpl {
     std::unique_ptr<ProtocolHandler> protocol{};
 
     std::atomic<size_t> outBufferSize{0};
+    // for tookOutput(): everything ever passed to write(), and how much of it the peer had acknowledged at the last
+    // call. Guarded by transmit_job_mutex
+    std::uint64_t total_written{0};
+    std::uint64_t last_acknowledged{0};
 
     // set once no more input is read: the peer shut down its sending side (EOF), or there is no protocol to pass
     // data to anymore. Then EPOLLIN is not armed, it would report the EOF over and over while output is flushed
@@ -227,6 +232,7 @@ struct ConnectionHandler::Pimpl {
 
     void write(ByteBuf out_buf, AfterSentCB on_after_sent) {
         markActivity(&IdleGuard::sent);
+        auto const size = out_buf.size();
         auto job = TransmitJob(std::move(out_buf), 0U, std::move(on_after_sent));
         auto after_sent = AfterSentCB{};
         {
@@ -235,6 +241,7 @@ struct ConnectionHandler::Pimpl {
                 // already closed (e.g. the peer hung up while another thread was sending): drop the data
                 return;
             }
+            total_written += size;
             if (not transmit_jobs.empty() || not flush_job(job, con, &after_sent)) {
                 // update buffer size
                 auto const& [out_buf, bytes_sent, cb] = job;
@@ -522,6 +529,16 @@ struct ConnectionHandler::Pimpl {
         replaceIdleGuard(grace, false);
     }
 
+    bool tookOutput() {
+        std::lock_guard lock{transmit_job_mutex};
+        int unacknowledged{}; // in the kernel: not sent yet, or sent but not acknowledged
+        if (not con.valid() or ::ioctl(con, SIOCOUTQ, &unacknowledged) != 0) {
+            return false;
+        }
+        std::uint64_t const acknowledged = total_written - outBufferSize - unacknowledged;
+        return acknowledged > std::exchange(last_acknowledged, acknowledged);
+    }
+
     void post(AfterSentCB cb) {
         std::lock_guard lock{transmit_job_mutex};
         if (not con.valid()) {
@@ -576,6 +593,10 @@ void ConnectionHandler::close(bool blocking) {
 
 void ConnectionHandler::shutdown(std::chrono::milliseconds grace) {
     pimpl->shutdown(grace);
+}
+
+bool ConnectionHandler::tookOutput() {
+    return pimpl->tookOutput();
 }
 
 void ConnectionHandler::post(AfterSentCB cb) {

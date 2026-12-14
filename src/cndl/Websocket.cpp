@@ -499,13 +499,18 @@ void Websocket::setAutoPing(std::chrono::milliseconds ping_interval, std::chrono
     std::lock_guard lock{state->mutex};
     state->ping_timer.reset(ping_interval);
 
-    loop.addFD(state->timeout_timer, [state](int){
+    loop.addFD(state->timeout_timer, [state, timeout](int){
         std::lock_guard lock{state->mutex};
         if (not state->owner) {
             state->loop->rmFD(state->timeout_timer, false); // auto ping was stopped, see stopAutoPing
             return;
         }
         auto& owner = *state->owner;
+        // the pong is behind the output queued before the ping: a peer that keeps taking it, but is slow, is not gone
+        if (not *owner.closed and owner.connection_handler->tookOutput()) {
+            state->timeout_timer.reset(timeout, true);
+            return;
+        }
         if (not owner.closeIfOpen(CloseCode::normal, "ping timeout")) {
             // closed already (the pong is not read anymore then): the queued output must still be sent, a peer that
             // stalls is dropped by the deadlines of the close
@@ -529,6 +534,7 @@ void Websocket::setAutoPing(std::chrono::milliseconds ping_interval, std::chrono
         // the timeout starts when the ping is queued, not when it was sent: a peer that does not read never gets it
         state->awaiting_pong = true;
         state->timeout_timer.reset(timeout, true);
+        state->owner->connection_handler->tookOutput(); // the start of the measurement
         state->owner->ping("ping?");
     }, EPOLLIN|EPOLLET, "cndl::ping");
 

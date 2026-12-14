@@ -47,6 +47,10 @@ struct ConnectionHandler {
     // synchronously
     void shutdown(std::chrono::milliseconds grace);
 
+    // whether the peer acknowledged more of the output since the last call (the first call tells nothing): it is
+    // alive and reading, if slowly. Safe from any thread
+    bool tookOutput();
+
     // calls cb from the connection's next IO event (on its IO thread) instead of right away, after the output queued
     // before. Not called if the connection is closed by then. Safe from any thread
     void post(AfterSentCB cb);

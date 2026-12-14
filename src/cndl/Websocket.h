@@ -102,7 +102,9 @@ struct Websocket : ProtocolHandler {
      * ping_interval: how often to send a ping
      * timeout: how long to wait for the pong (from when the ping is queued) before considering this connection broken;
      *          then it is closed with "ping timeout" and ends after the close_timeout of the server's Limits, also if
-     *          the peer does not read anymore. No new ping is sent while a pong is outstanding
+     *          the peer does not read anymore. No new ping is sent while a pong is outstanding. As long as the peer
+     *          keeps acknowledging output (e.g. it is receiving a large message, which the pong has to wait for), the
+     *          timeout is extended
      * Both are capped at 10 years (milliseconds::max() may be used for "never")
      * Threading: only call it from the handler's onOpen, onMessage, onPing or onPong (they run on the connection's IO
      * thread, one at a time), never from other threads or from onClose (which may run on the thread calling close())

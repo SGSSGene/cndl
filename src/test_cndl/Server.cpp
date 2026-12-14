@@ -1779,3 +1779,39 @@ TEST_CASE("an endless stream from after-sent callbacks does not block the connec
     reader.join();
     server->server.getDispatcher().removeRoute(route);
 }
+
+TEST_CASE("auto ping does not drop a peer that is receiving a large message", "[Server][Websocket]") {
+    using namespace std::chrono_literals;
+    static constexpr std::size_t size = 8 * 1024 * 1024;
+    struct BigAndPinging : cndl::WebsocketHandler {
+        void onOpen(cndl::Request const&, cndl::Websocket& ws) { ws.setAutoPing(50ms, 300ms); }
+        void onMessage(cndl::Websocket& ws, AnyMessage) override {
+            std::string const big(size, 'x');
+            ws.send(TextMessage{big});
+        }
+    };
+    BigAndPinging handler; // outlives the server
+    auto server = std::make_unique<TestServer>();
+    cndl::WSRoute<BigAndPinging> route{std::regex{"/big-ping"}, handler};
+    server->server.getDispatcher().addRoute(route);
+    Client c{server->port, 4096};
+    c.send(upgrade_request(ws_key, "/big-ping"));
+    auto r = c.read_response();
+    REQUIRE(r);
+    REQUIRE(r->status == 101);
+    c.send(frame(op_text, "go"));
+
+    // receives steadily (about 4 MB/s, the transfer takes longer than the ping timeout) and answers no ping
+    std::size_t total = c.buffer.size();
+    char buf[16 * 1024];
+    while (total < size + 10) { // the frame header is 10 bytes
+        auto const n = ::recv(c.fd, buf, sizeof(buf), 0);
+        if (n <= 0) {
+            break;
+        }
+        total += n;
+        std::this_thread::sleep_for(std::chrono::microseconds{n / 4});
+    }
+    CHECK(total >= size + 10);
+    server->server.getDispatcher().removeRoute(route);
+}
