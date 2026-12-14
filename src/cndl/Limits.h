@@ -7,7 +7,9 @@
 
 namespace cndl {
 
-// limits and timeouts of the connections of a Server (see Server::setLimits)
+// limits and timeouts of the connections of a Server (see Server::setLimits). The sizes of the body, the number of
+// multipart parts and the websocket message size may be 0: then no request body (resp. no multipart part, no non-empty
+// websocket message) is accepted. The other values must be positive
 struct Limits {
     std::size_t max_header_size    = 64 * 1024;        // request line + header fields of a request (else 431)
     // the request target (else 414). Routes match it with std::regex, which (libstdc++ up to GCC 15) recurses per
