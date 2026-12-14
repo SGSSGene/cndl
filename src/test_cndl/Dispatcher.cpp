@@ -35,6 +35,53 @@ TEST_CASE("500 responses use the configured error body generator", "[Dispatcher]
     CHECK(body(response) == "custom 500");
 }
 
+TEST_CASE("the exception observer sees what handlers throw", "[Dispatcher]") {
+    cndl::Dispatcher dispatcher;
+    cndl::Route throwing{std::regex{"/throw"}, [](cndl::Request const&) -> cndl::OptResponse {
+        throw std::runtime_error{"secret detail"};
+    }};
+    cndl::Route throwing_int{std::regex{"/int"}, [](cndl::Request const&) -> cndl::OptResponse { throw 42; }};
+    cndl::Route failing{std::regex{"/error"}, [](cndl::Request const&) -> cndl::OptResponse {
+        throw cndl::Error{503, "try later"};
+    }};
+    dispatcher.addRoute(throwing);
+    dispatcher.addRoute(throwing_int);
+    dispatcher.addRoute(failing);
+
+    cndl::Request request;
+    request.header.method = "GET";
+    auto get = [&](std::string const& resource) {
+        request.header.resource = resource;
+        return dispatcher.route(request);
+    };
+
+    std::vector<std::string> seen;
+    dispatcher.setExceptionObserver([&](cndl::Request const& r, std::exception_ptr e) {
+        try {
+            std::rethrow_exception(e);
+        } catch (std::exception const& ex) {
+            seen.push_back(r.header.resource + ": " + ex.what());
+        } catch (int value) {
+            seen.push_back(r.header.resource + ": " + std::to_string(value));
+        }
+    });
+    auto response = get("/throw");
+    CHECK(response.status_code == 500);
+    CHECK(body(response).find("secret") == std::string::npos); // still not sent to the client
+    CHECK(get("/int").status_code == 500);
+    CHECK(get("/error").status_code == 503); // the answer of the handler, not an unexpected exception
+    CHECK(get("/missing").status_code == 404);
+    CHECK(seen == std::vector<std::string>{"/throw: secret detail", "/int: 42"});
+
+    // an observer that throws does not change the answer
+    dispatcher.setExceptionObserver([](cndl::Request const&, std::exception_ptr) { throw std::runtime_error{"observer"}; });
+    CHECK(get("/throw").status_code == 500);
+
+    dispatcher.setExceptionObserver({});
+    CHECK(get("/throw").status_code == 500);
+    CHECK(seen.size() == 2);
+}
+
 TEST_CASE("the response of a handler is not copied", "[Dispatcher]") {
     cndl::Dispatcher dispatcher;
     std::byte const* body_data{};

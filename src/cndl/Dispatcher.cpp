@@ -43,6 +43,18 @@ struct Dispatcher::Pimpl {
     std::map<WSRouteBase*, int> ws_in_flight;
     std::condition_variable ws_cv;
 
+    // replaced by setExceptionObserver while requests are being answered; null if there is none
+    std::atomic<std::shared_ptr<ExceptionObserver const>> exception_observer;
+    void notify(Request const& request, std::exception_ptr exception) noexcept {
+        if (auto observer = exception_observer.load(); observer and *observer) {
+            try {
+                (*observer)(request, exception);
+            } catch (...) {
+                // the observer must not change the answer
+            }
+        }
+    }
+
     Pimpl(ErrorBodyGenerator generator)
       : error_body_generator{std::make_shared<ErrorBodyGenerator const>(std::move(generator))}
     {}
@@ -158,8 +170,10 @@ Response Dispatcher::route(Request const& request) {
     } catch (Error const& err) {
         return Response(err, pimpl->generator());
     } catch (std::exception const&) {
+        pimpl->notify(request, std::current_exception());
         return Response(Error{500, "internal server error"}, pimpl->generator()); // do not leak internal error messages to the client
     } catch (...) {
+        pimpl->notify(request, std::current_exception());
         return Response(Error{500, "uncaught error"}, pimpl->generator());
     }
     return Response{404, pimpl->generator()};
@@ -244,6 +258,10 @@ Dispatcher::ErrorBodyGenerator Dispatcher::getErrorBodyGenerator() const {
 
 void Dispatcher::setErrorBodyGenerator(ErrorBodyGenerator generator) {
     pimpl->error_body_generator = std::make_shared<ErrorBodyGenerator const>(std::move(generator));
+}
+
+void Dispatcher::setExceptionObserver(ExceptionObserver observer) {
+    pimpl->exception_observer = observer ? std::make_shared<ExceptionObserver const>(std::move(observer)) : nullptr;
 }
 
 Dispatcher::Dispatcher(ErrorBodyGenerator generator) 

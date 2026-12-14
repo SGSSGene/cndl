@@ -8,10 +8,15 @@
 #include "Websocket.h"
 #include "WSRoute.h"
 
+#include <exception>
+#include <functional>
+
 namespace cndl {
 
 struct Dispatcher {
     using ErrorBodyGenerator = Response::ErrorBodyGenerator;
+    // gets the request and the exception (std::rethrow_exception to inspect it); see setExceptionObserver
+    using ExceptionObserver = std::function<void(Request const&, std::exception_ptr)>;
 
     Dispatcher(ErrorBodyGenerator generator={});
     // moving does not carry over to connections that use the Dispatcher (a Server's connections keep using its own
@@ -43,6 +48,11 @@ struct Dispatcher {
     ErrorBodyGenerator getErrorBodyGenerator() const;
     // generates the bodies of error responses from now on; may be called while requests are being answered
     void setErrorBodyGenerator(ErrorBodyGenerator generator);
+    // called when a route handler throws something that is not a cndl::Error (those are the handler's answer): the
+    // client only gets a generic 500, the message is never sent. Here it can be logged. Called on the IO thread that
+    // handles the request, before the response is generated, without any lock held; an exception it throws is
+    // ignored. An empty function (the default) removes the observer. May be called while requests are being answered
+    void setExceptionObserver(ExceptionObserver observer);
     struct Pimpl;
 private:
     std::unique_ptr<Pimpl> pimpl;
