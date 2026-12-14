@@ -3,6 +3,7 @@
 #include "Websocket.h"
 
 #include "ConnectionHandler.h"
+#include "Dispatcher.h"
 #include "overloaded.h"
 
 #include <algorithm>
@@ -110,6 +111,7 @@ Websocket::ConsumeResult Websocket::onDataReceived(ByteView bv) {
     } catch (...) {
         // an exception from a handler callback must not escape into the IO loop (the connection would never be
         // rearmed): the frame that caused it is consumed, end the connection with "internal error"
+        reportException(std::current_exception());
         close(CloseCode::unexpected_error, "internal error");
         return Websocket::ConsumeResult{consumed, ProtocolChange{nullptr}};
     }
@@ -323,8 +325,27 @@ void Websocket::notifyClose() noexcept {
     try {
         handler->onClose(*this);
     } catch (...) {
-        // the connection is closing anyway, there is nothing left to do about it
+        // the connection is closing anyway, only the observer can still be told
+        reportException(std::current_exception());
     }
+}
+
+void Websocket::reportException(std::exception_ptr exception) noexcept {
+    connection_handler->getDispatcher().reportException(upgrade_request, std::move(exception));
+}
+
+void Websocket::onException(std::exception_ptr exception) {
+    reportException(std::move(exception));
+}
+
+void Websocket::setUpgradeRequest(Request const& request) {
+    auto const& from = request.header;
+    auto& to = upgrade_request.header;
+    to.method    = from.method;
+    to.resource  = from.resource;
+    to.url       = from.url;
+    to.version   = from.version;
+    to.url_args  = from.url_args;
 }
 
 void Websocket::stopAutoPing() {

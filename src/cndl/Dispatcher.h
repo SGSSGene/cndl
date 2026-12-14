@@ -50,9 +50,13 @@ struct Dispatcher {
     void setErrorBodyGenerator(ErrorBodyGenerator generator);
     // called when a route handler throws something that is not a cndl::Error (those are the handler's answer): the
     // client only gets a generic 500, the message is never sent. Here it can be logged. Called on the IO thread that
-    // handles the request, before the response is generated, without any lock held; an exception it throws is
-    // ignored. An empty function (the default) removes the observer. May be called while requests are being answered
+    // handles the request, before the response is generated, without any lock held (see reportException for the
+    // websocket handlers); an exception it throws is ignored. An empty function (the default) removes the observer. May be called while requests are being answered
     void setExceptionObserver(ExceptionObserver observer);
+    // also called for exceptions that the websocket code catches: from a handler's canOpen, onOpen, onMessage, onPing,
+    // onPong and onClose, and from after-sent callbacks called by the IO loop. The request is then the upgrade request
+    // without its header fields and cookies. (For the protocols: calls the observer, if there is one)
+    void reportException(Request const& request, std::exception_ptr exception) noexcept;
     struct Pimpl;
 private:
     std::unique_ptr<Pimpl> pimpl;

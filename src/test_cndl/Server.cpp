@@ -1880,3 +1880,84 @@ TEST_CASE("small websocket messages in a row are not delayed", "[Server][Websock
     CHECK(std::chrono::steady_clock::now() - start < 300ms);
     server->server.getDispatcher().removeRoute(route);
 }
+
+TEST_CASE("the exception observer also sees what websocket handlers throw", "[Server][Websocket]") {
+    struct Faulty : cndl::WebsocketHandler {
+        std::string what; // which callback throws
+        bool canOpen(cndl::Request const&) {
+            if (what == "canOpen") {
+                throw std::runtime_error{"canOpen failed"};
+            }
+            return true;
+        }
+        void onOpen(cndl::Request const&, cndl::Websocket&) {
+            if (what == "onOpen") {
+                throw std::runtime_error{"onOpen failed"};
+            }
+        }
+        void onMessage(cndl::Websocket& ws, AnyMessage) override {
+            if (what == "onMessage") {
+                throw std::runtime_error{"onMessage failed"};
+            }
+            if (what == "after-sent") {
+                // too big to be sent right away: the callback is called by the IO loop
+                ws.send(BinMessage{big.data(), big.size()}, [] { throw std::runtime_error{"after-sent failed"}; });
+            }
+        }
+        void onClose(cndl::Websocket&) override {
+            if (what == "onClose") {
+                throw std::runtime_error{"onClose failed"};
+            }
+        }
+        std::vector<std::byte> big = std::vector<std::byte>(8 * 1024 * 1024, std::byte{'x'});
+    };
+    Faulty handler; // outlives the server
+    handler.what = GENERATE("canOpen", "onOpen", "onMessage", "onClose", "after-sent");
+    CAPTURE(handler.what);
+    auto server = std::make_unique<TestServer>();
+    cndl::WSRoute<Faulty> route{std::regex{"/faulty"}, handler};
+    server->server.getDispatcher().addRoute(route);
+
+    std::mutex mutex;
+    std::vector<std::string> seen;
+    server->server.getDispatcher().setExceptionObserver([&](cndl::Request const& request, std::exception_ptr e) {
+        try {
+            std::rethrow_exception(e);
+        } catch (std::exception const& ex) {
+            std::lock_guard lock{mutex};
+            seen.push_back(request.header.resource + "?" + std::string{request.header.url_args.contains("x") ? "x" : ""} + ": " + ex.what());
+        }
+    });
+    {
+        Client c{server->port};
+        c.send(upgrade_request(ws_key, "/faulty?x=1"));
+        auto r = c.read_response();
+        REQUIRE(r);
+        if (handler.what == "canOpen") {
+            CHECK(r->status == 500);
+        } else {
+            REQUIRE(r->status == 101);
+            c.send(frame(op_text, "go"));
+            if (handler.what == "onClose") {
+                c.send(frame(op_close, "\x03\xe8"));
+            }
+            for (int i{0}; i < 3 and read_frame(c); ++i) {
+            }
+        }
+    }
+    // the observer may be called a moment after the client saw the result
+    for (int i{0}; i < 100; ++i) {
+        {
+            std::lock_guard lock{mutex};
+            if (not seen.empty()) {
+                break;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{10});
+    }
+    std::lock_guard lock{mutex};
+    REQUIRE(seen.size() >= 1);
+    CHECK(seen.front() == "/faulty?x: " + handler.what + " failed");
+    server->server.getDispatcher().setExceptionObserver({});
+    server->server.getDispatcher().removeRoute(route);
+}

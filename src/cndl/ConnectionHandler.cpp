@@ -301,6 +301,7 @@ struct ConnectionHandler::Pimpl {
             try {
                 if (con.valid()) {
                     if (protocol) {
+                        protocol->onException(std::current_exception());
                         protocol->onPeerClose(); // like a hang up: a websocket's onClose is called
                     }
                     close(false);

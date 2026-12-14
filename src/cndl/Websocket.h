@@ -4,6 +4,7 @@
 
 #include "ProtocolHandler.h"
 #include "ConnectionHandler.h"
+#include "Request.h"
 
 #include <simplyfile/Timer.h>
 
@@ -11,6 +12,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <string_view>
@@ -60,6 +62,10 @@ struct Websocket : ProtocolHandler {
     // called from the IO loop
     ConsumeResult onDataReceived(ByteView received) override;
     void onPeerClose() override;
+    void onException(std::exception_ptr exception) override;
+    // keeps the method, resource, url and url arguments of the upgrade request, to tell the exception observer (see
+    // Dispatcher::setExceptionObserver) what an exception belongs to
+    void setUpgradeRequest(Request const& request);
 
     // called from the application
     //
@@ -118,7 +124,9 @@ private:
     bool sendClose(BinMessage payload);
     bool closeIfOpen(CloseCode code, AnyMessage reason); // close(), returns whether this call closed
     ConsumeResult parseFrames(ByteView received, std::size_t& consumed);
-    void notifyClose() noexcept; // calls handler->onClose, exceptions are swallowed
+    void notifyClose() noexcept; // calls handler->onClose, exceptions go to the observer
+    void reportException(std::exception_ptr exception) noexcept;
+    Request upgrade_request;
 
     // set once the socket is closed (by us or the peer), onClose was called. Shared with the after-sent callbacks of
     // queued frames, which may be due when the Websocket is gone already

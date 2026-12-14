@@ -104,20 +104,29 @@ ProtocolHandler::ProtocolChange connection_upgrade(Request const& request, Conne
     response.fields.emplace("Sec-WebSocket-Accept", cndl::base64_encode({hash.data(), hash.size()}));
 
     auto ws = std::make_unique<Websocket>(&handler);
+    ws->setUpgradeRequest(request);
 
     bool open_failed = false;
-    handler.getDispatcher().routeWS(request, [&](WSRouteBase& route) {
-        handler.write(response.serialize());
-        ws->setHandler(route.getHandler()); // before onOpen, which may already send or close
-        try {
-            route.onOpen(request, *ws);
-        } catch (...) {
-            // the connection already speaks the websocket protocol (101 was sent): an HTTP error response would corrupt
-            // the stream. Close it as a websocket; close() calls onClose, after which the Websocket may be destroyed
-            ws->close(Websocket::CloseCode::unexpected_error, "internal error");
-            open_failed = true;
-        }
-    });
+    try {
+        handler.getDispatcher().routeWS(request, [&](WSRouteBase& route) {
+            handler.write(response.serialize());
+            ws->setHandler(route.getHandler()); // before onOpen, which may already send or close
+            try {
+                route.onOpen(request, *ws);
+            } catch (...) {
+                // the connection already speaks the websocket protocol (101 was sent): an HTTP error response would corrupt
+                // the stream. Close it as a websocket; close() calls onClose, after which the Websocket may be destroyed
+                handler.getDispatcher().reportException(request, std::current_exception());
+                ws->close(Websocket::CloseCode::unexpected_error, "internal error");
+                open_failed = true;
+            }
+        });
+    } catch (Error const&) {
+        throw; // the answer, e.g. 404 if no route takes the upgrade
+    } catch (...) {
+        handler.getDispatcher().reportException(request, std::current_exception()); // e.g. canOpen threw
+        throw;
+    }
     if (open_failed) {
         return ProtocolHandler::ProtocolChange{nullptr};
     }

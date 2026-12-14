@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstddef>
+#include <exception>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -26,6 +27,9 @@ struct ProtocolHandler {
     virtual ConsumeResult onDataReceived(ByteView received) = 0;
     // called when the remote hung up
     virtual void onPeerClose() {}
+    // called when the connection caught an exception from a callback (e.g. an after-sent callback) and is about to be
+    // closed (followed by onPeerClose)
+    virtual void onException([[maybe_unused]] std::exception_ptr exception) {}
 
     void setConnectionHandler(ConnectionHandler* new_handler) {
         connection_handler = new_handler;

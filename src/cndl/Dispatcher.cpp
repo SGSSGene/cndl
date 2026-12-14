@@ -260,6 +260,10 @@ void Dispatcher::setErrorBodyGenerator(ErrorBodyGenerator generator) {
     pimpl->error_body_generator = std::make_shared<ErrorBodyGenerator const>(std::move(generator));
 }
 
+void Dispatcher::reportException(Request const& request, std::exception_ptr exception) noexcept {
+    pimpl->notify(request, std::move(exception));
+}
+
 void Dispatcher::setExceptionObserver(ExceptionObserver observer) {
     pimpl->exception_observer = observer ? std::make_shared<ExceptionObserver const>(std::move(observer)) : nullptr;
 }
