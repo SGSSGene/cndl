@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <charconv>
 #include <optional>
+#include <span>
 
 namespace cndl {
 
@@ -445,7 +446,8 @@ Request::Header::BodyArgMap readMultipartBody(std::string_view body, std::string
         }
 
         auto body_content = content.substr(header_end+4);
-        std::transform(begin(body_content), end(body_content), std::back_inserter(ba.content), [](char c) { return std::byte(c); });
+        auto const content_bytes = std::as_bytes(std::span{body_content}); // one copy, sized up front
+        ba.content.assign(content_bytes.begin(), content_bytes.end());
         body_args.emplace(std::get<KV_Pair>(*name_it).second, std::move(ba));
         start = body_end + delimiter.size();
     }
