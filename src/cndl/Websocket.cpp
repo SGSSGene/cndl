@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <stdexcept>
 
@@ -47,6 +48,24 @@ bool is_valid_utf8(std::basic_string_view<std::byte> s) {
         i += len;
     }
     return true;
+}
+
+// out[i] = in[i] ^ key[i % 4] (RFC 6455, 5.3), 8 bytes at a time. The key repeated twice is the same bytes, whatever the
+// byte order, and 8 is a multiple of 4: the key does not have to be rotated
+void unmask(std::byte* out, std::byte const* in, std::size_t size, std::byte const* key) {
+    std::uint64_t key8{};
+    std::memcpy(&key8, key, 4);
+    std::memcpy(reinterpret_cast<char*>(&key8) + 4, key, 4);
+    std::size_t i{0};
+    for (; i + 8 <= size; i += 8) {
+        std::uint64_t word;
+        std::memcpy(&word, in + i, 8);
+        word ^= key8;
+        std::memcpy(out + i, &word, 8);
+    }
+    for (; i < size; ++i) {
+        out[i] = in[i] ^ key[i % 4];
+    }
 }
 
 // a websocket whose after-sent callback is running on this thread
@@ -210,9 +229,7 @@ Websocket::ConsumeResult Websocket::parseFrames(ByteView bv, std::size_t& consum
 
         // unmask the payload
         ByteBuf unmasked{payload.size()};
-        for (std::size_t i{0}; i < payload.size(); ++i) {
-            unmasked[i] = payload[i] ^ mask_key[i % 4];
-        }
+        unmask(unmasked.data(), payload.data(), payload.size(), mask_key.data());
 
         auto invalid_text = [&](ByteBuf const& text) {
             if (is_valid_utf8({text.data(), text.size()})) {
