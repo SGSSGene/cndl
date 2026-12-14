@@ -158,3 +158,21 @@ TEST_CASE("StaticFileHandler", "[StaticFileHandler]") {
         CHECK_FALSE(handler.can_serve_resource("fifo"));
     }
 }
+
+TEST_CASE("StaticFileHandler does not follow symlinks out of the base dir", "[StaticFileHandler]") {
+    TempDir outside;
+    TempDir root;
+    std::ofstream{outside.path / "secret.txt"} << "secret";
+    std::ofstream{root.path / "inside.txt"} << "inside";
+    std::filesystem::create_directory(root.path / "sub");
+    std::filesystem::create_symlink(outside.path / "secret.txt", root.path / "file_link");
+    std::filesystem::create_directory_symlink(outside.path, root.path / "dir_link");
+    std::filesystem::create_symlink("../inside.txt", root.path / "sub" / "inner_link");
+
+    cndl::StaticFileHandler handler{root.path};
+    CHECK(status_of(handler, "inside.txt") == 200);
+    CHECK(status_of(handler, "file_link") == 404);
+    CHECK(status_of(handler, "dir_link/secret.txt") == 404);
+    CHECK_FALSE(handler.can_serve_resource("file_link"));
+    CHECK(status_of(handler, "sub/inner_link") == 200); // stays inside
+}

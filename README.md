@@ -115,7 +115,8 @@ Change them with `server.setLimits(...)`; they apply to connections accepted aft
 - **Server and Dispatcher**: a `Server` (and its `Dispatcher`) must outlive all of its connections, and the
   `simplyfile::Epoll` must outlive the `Server`. Stop calling `epoll.work()` and let the connections end before
   destroying them. Log what route handlers throw with `server.getDispatcher().setExceptionObserver(...)`: the client only gets a
-  generic 500. Set the error page generator with `server.getDispatcher().setErrorBodyGenerator(...)` (also while
+  generic 500. It also sees what websocket handlers and after-sent callbacks throw (the websocket is closed with 1011),
+  with the upgrade request without header fields and cookies. Set the error page generator with `server.getDispatcher().setErrorBodyGenerator(...)` (also while
   serving); do not assign a new `Dispatcher` to a `Server`'s.
 - **Routes**: `removeRoute()` waits until running handlers of that route have returned, so a route may be destroyed
   right after it. A route may also remove itself from within its own handler (or `canOpen`/`onOpen`), but then

@@ -12,7 +12,11 @@
 #include <string>
 #include <string_view>
 
+#include <cerrno>
 #include <fcntl.h>
+#include <linux/openat2.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #include <sys/stat.h>
 
 #include <format>
@@ -21,8 +25,9 @@ namespace cndl {
 
 namespace {
 
-// joins base_dir and resource; returns nullopt if resource would escape base_dir
-auto safe_join(std::filesystem::path const& base_dir, std::string const& resource) -> std::optional<std::filesystem::path> {
+// the normalized resource, relative to the base dir; nullopt if it would escape it lexically (symlinks are handled by
+// open_regular_file)
+auto safe_join(std::string const& resource) -> std::optional<std::filesystem::path> {
     if (resource.find('\0') != std::string::npos) {
         return std::nullopt; // would truncate the path at the C api
     }
@@ -30,14 +35,27 @@ auto safe_join(std::filesystem::path const& base_dir, std::string const& resourc
     if (rel.has_root_path() or (not rel.empty() and *rel.begin() == "..")) {
         return std::nullopt;
     }
-    return base_dir / rel;
+    return rel;
 }
 
-// opens path if it is a regular file
-auto open_regular_file(std::filesystem::path const& path, struct stat& statbuf) -> std::optional<simplyfile::FileDescriptor> {
+// opens base_dir/rel if it is a regular file. Symlinks may not lead out of base_dir (RESOLVE_BENEATH)
+auto open_regular_file(std::filesystem::path const& base_dir, std::filesystem::path const& rel, struct stat& statbuf)
+    -> std::optional<simplyfile::FileDescriptor> {
+    simplyfile::FileDescriptor dir{::open(base_dir.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC)};
+    if (not dir) {
+        return std::nullopt;
+    }
     // O_NONBLOCK: opening e.g. a FIFO must not block until a writer appears (it is refused below, only regular files
     // are served, which ignore O_NONBLOCK)
-    simplyfile::FileDescriptor f{::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC)};
+    open_how how{};
+    how.flags   = O_RDONLY | O_NONBLOCK | O_CLOEXEC;
+    how.resolve = RESOLVE_BENEATH;
+    long fd = ::syscall(SYS_openat2, static_cast<int>(dir), rel.c_str(), &how, sizeof(how));
+    if (fd < 0 and errno == ENOSYS) {
+        // kernel before 5.6: only the last component can be kept from being a symlink
+        fd = ::openat(dir, rel.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    }
+    simplyfile::FileDescriptor f{static_cast<int>(fd)};
     if (not f or fstat(f, &statbuf) != 0 or not S_ISREG(statbuf.st_mode)) {
         return std::nullopt; // e.g. not found, or a directory
     }
@@ -73,12 +91,12 @@ StaticFileHandler::StaticFileHandler(std::filesystem::path bd)
 {}
 
 OptResponse StaticFileHandler::operator()(Request const& request, std::string const& resource) const {
-    auto path = safe_join(base_dir, resource);
+    auto path = safe_join(resource);
     if (not path) {
         throw cndl::Error(404);
     }
     struct stat statbuf;
-    auto f = open_regular_file(*path, statbuf);
+    auto f = open_regular_file(base_dir, *path, statbuf);
     if (not f) {
         throw cndl::Error(404);
     }
@@ -172,12 +190,12 @@ OptResponse StaticFileHandler::operator()(Request const& request, std::string co
 }
 
 bool StaticFileHandler::can_serve_resource(std::string const& resource) const {
-    auto path = safe_join(base_dir, resource);
+    auto path = safe_join(resource);
     if (not path) {
         return false;
     }
     struct stat statbuf;
-    return open_regular_file(*path, statbuf).has_value();
+    return open_regular_file(base_dir, *path, statbuf).has_value();
 }
 
 }
