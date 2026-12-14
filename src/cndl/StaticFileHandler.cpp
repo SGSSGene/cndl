@@ -44,7 +44,39 @@ bool is_hidden(std::filesystem::path const& rel) {
     return std::ranges::any_of(rel, [](auto const& part) { return part.native().starts_with('.'); });
 }
 
-// opens base_dir/rel if it is a regular file. Symlinks may not lead out of base_dir (RESOLVE_BENEATH)
+// the fallback without openat2: one component at a time, none of which may be a symlink (also not one that stays inside
+// of the base dir). Returns -1 on failure
+int open_without_symlinks(int base_fd, std::filesystem::path const& rel) {
+    int current = ::dup(base_fd);
+    if (current < 0) {
+        return -1;
+    }
+    auto it = rel.begin();
+    for (auto const end = rel.end(); it != end; ) {
+        auto const& name = it->native();
+        ++it;
+        bool const last = it == end;
+        if (name.empty() or name == "." or name == "..") {
+            ::close(current);
+            return -1;
+        }
+        int const next = last ? ::openat(current, name.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
+                              : ::openat(current, name.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+        ::close(current);
+        if (next < 0) {
+            return -1;
+        }
+        current = next;
+    }
+    if (rel.empty()) {
+        ::close(current);
+        return -1;
+    }
+    return current;
+}
+
+// opens base_dir/rel if it is a regular file. Symlinks may not lead out of base_dir (RESOLVE_BENEATH; without openat2
+// none is followed at all)
 auto open_regular_file(std::filesystem::path const& base_dir, std::filesystem::path const& rel, struct stat& statbuf)
     -> std::optional<simplyfile::FileDescriptor> {
     simplyfile::FileDescriptor dir{::open(base_dir.c_str(), O_PATH | O_DIRECTORY | O_CLOEXEC)};
@@ -57,9 +89,9 @@ auto open_regular_file(std::filesystem::path const& base_dir, std::filesystem::p
     how.flags   = O_RDONLY | O_NONBLOCK | O_CLOEXEC;
     how.resolve = RESOLVE_BENEATH;
     long fd = ::syscall(SYS_openat2, static_cast<int>(dir), rel.c_str(), &how, sizeof(how));
-    if (fd < 0 and errno == ENOSYS) {
-        // kernel before 5.6: only the last component can be kept from being a symlink
-        fd = ::openat(dir, rel.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0 and (errno == ENOSYS or errno == EPERM)) {
+        // no openat2: a kernel before 5.6, or a sandbox (seccomp) that refuses it
+        fd = open_without_symlinks(dir, rel);
     }
     simplyfile::FileDescriptor f{static_cast<int>(fd)};
     if (not f or fstat(f, &statbuf) != 0 or not S_ISREG(statbuf.st_mode)) {
