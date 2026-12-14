@@ -338,14 +338,18 @@ Request::Header parse_header(std::string_view request) {
 
 namespace {
 // browsers send backslashes in names and file names literally (e.g. "C:\dir"), other clients escape them and quotes
-// with a backslash: only \\ and \" are taken as escapes. The other backslashes are doubled, for extractFieldVals
+// with a backslash: only \\ and \" are taken as escapes. The other backslashes are doubled, for extractFieldVals.
+// Only those in quoted-strings: elsewhere a backslash is an ordinary character
 std::string keep_literal_backslashes(std::string_view value) {
     std::string result;
+    bool in_quotes{false};
     for (std::size_t i{0}; i < value.size(); ++i) {
         result += value[i];
-        if (value[i] == '\\') {
+        if (value[i] == '"') {
+            in_quotes = not in_quotes;
+        } else if (in_quotes and value[i] == '\\') {
             if (i + 1 < value.size() and (value[i+1] == '\\' or value[i+1] == '"')) {
-                result += value[++i];
+                result += value[++i]; // a quote that is escaped does not end the quoted-string
             } else {
                 result += '\\';
             }

@@ -190,6 +190,11 @@ TEST_CASE("backslashes in a multipart file name", "[Request]") {
     };
     CHECK(file_name(R"(C:\dir\x.txt)") == R"(C:\dir\x.txt)"); // literal, as sent by browsers
     CHECK(file_name(R"(a\"b;c\\d)") == R"(a"b;c\d)");       // escaped
+
+    // outside of quotes a backslash is an ordinary character
+    auto args = cndl::readMultipartBody("--b\r\nContent-Disposition: form-data; name=f; filename=a\\b\r\n\r\nx\r\n--b--\r\n", "b");
+    REQUIRE(args.count("f") == 1);
+    CHECK(args.find("f")->second.fields.find("filename")->second == R"(a\b)");
 }
 
 TEST_CASE("readMultipartBody", "[Request]") {
