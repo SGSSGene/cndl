@@ -28,3 +28,11 @@ TEST_CASE("base64_decode stops at characters outside the alphabet", "[base64]") 
     CHECK(to_string(cndl::base64_decode("Zm9v-_8=")) == "foo"); // url-safe characters are not standard base64
     CHECK(to_string(cndl::base64_decode("Zm9vYg==")) == "foob");
 }
+
+TEST_CASE("base64_decode of long input", "[base64]") {
+    std::string const s(100000, 'x');
+    CHECK(to_string(cndl::base64_decode(cndl::base64_encode(bytes(s)))) == s);
+    std::string mixed;
+    for (int i{0}; i < 3000; ++i) { mixed += static_cast<char>(i * 7); }
+    CHECK(to_string(cndl::base64_decode(cndl::base64_encode(bytes(mixed)))) == mixed);
+}

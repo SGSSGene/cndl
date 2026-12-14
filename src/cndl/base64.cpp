@@ -74,7 +74,7 @@ std::vector<std::byte> base64_decode(const std::string_view in) {
         if (v == 255) {
             break; // padding ('=') or a character outside the alphabet ends the input
         }
-        val = (val << 6) + v;
+        val = ((val << 6) | v) & 0xFFFF; // only the bits not yet taken out are needed; unbounded, it would overflow
         valb += 6;
         if (valb >= 0) {
             out.emplace_back(std::byte((val >> valb) & 0xFF));
