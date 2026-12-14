@@ -85,7 +85,8 @@ is served by `GET` routes); if several match, the most specific one wins (the on
 fewest characters). The capture groups become the handler's parameters: `std::string`, `std::string_view` or any
 number type (`int`, `unsigned`, `std::size_t`, `double`, ...); a capture that does not convert gives 404.
 A websocket upgrade goes to the first `WSRoute`, in the order they were added, whose regex matches and whose
-`canOpen` accepts it.
+`canOpen` accepts it. Websocket subprotocols (`Sec-WebSocket-Protocol`) are not supported: the upgrade response never
+names one, and browsers refuse a connection for which the client asked for a subprotocol.
 
 ## Limits and timeouts
 

@@ -20,6 +20,8 @@ namespace cndl {
 
 struct WebsocketHandler;
 
+// Subprotocols (Sec-WebSocket-Protocol) are not supported: the upgrade response never names one, and browsers refuse a
+// connection for which the client asked for one (e.g. new WebSocket(url, "mqtt")).
 struct Websocket : ProtocolHandler {
     using ByteView = ProtocolHandler::ByteView;
     using ByteBuf  = ProtocolHandler::ByteBuf;
