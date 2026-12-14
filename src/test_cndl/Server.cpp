@@ -1277,6 +1277,38 @@ TEST_CASE("multipart bodies are recognized independent of case", "[Server]") {
     server->server.getDispatcher().removeRoute(route);
 }
 
+TEST_CASE("a multipart body with too many parts is refused", "[Server]") {
+    cndl::Limits limits;
+    limits.max_multipart_parts = 5;
+    auto server = std::make_unique<TestServer>(limits);
+    cndl::Route<cndl::OptResponse(cndl::Request const&)> route{std::regex{"/form/"}, [](cndl::Request const& request) -> cndl::OptResponse {
+        return cndl::Response{std::to_string(request.header.body_args.size())};
+    }, {.methods={"POST"}}};
+    server->server.getDispatcher().addRoute(route);
+    Client c{server->port};
+    auto post = [&](int parts) {
+        std::string body;
+        for (int i{0}; i < parts; ++i) {
+            body += "--b\r\nContent-Disposition: form-data; name=\"p" + std::to_string(i) + "\"\r\n\r\nv\r\n";
+        }
+        body += "--b--\r\n";
+        c.send("POST /form/ HTTP/1.1\r\nHost: test\r\nContent-Type: multipart/form-data; boundary=b\r\n"
+               "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body);
+        return c.read_response();
+    };
+    auto ok = post(5);
+    REQUIRE(ok);
+    CHECK(ok->status == 200);
+    CHECK(ok->body == "5");
+    auto refused = post(6); // the connection is still usable: the body was read completely
+    REQUIRE(refused);
+    CHECK(refused->status == 413);
+    auto again = post(1);
+    REQUIRE(again);
+    CHECK(again->status == 200);
+    server->server.getDispatcher().removeRoute(route);
+}
+
 TEST_CASE("closing a websocket whose output is still queued", "[Server][Websocket]") {
     using namespace std::chrono_literals;
     static constexpr std::size_t big = 8 * 1024 * 1024;

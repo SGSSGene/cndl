@@ -370,7 +370,7 @@ std::string keep_literal_backslashes(std::string_view value) {
 }
 }
 
-Request::Header::BodyArgMap readMultipartBody(std::string_view body, std::string_view boundary) {
+Request::Header::BodyArgMap readMultipartBody(std::string_view body, std::string_view boundary, std::size_t max_parts) {
     using namespace std::string_view_literals;
     Request::Header::BodyArgMap body_args;
 
@@ -387,6 +387,9 @@ Request::Header::BodyArgMap readMultipartBody(std::string_view body, std::string
     while (true) {
         if (body.substr(start, 2) == "--"sv) {
             break; // close delimiter, the rest is the epilogue
+        }
+        if (body_args.size() >= max_parts) {
+            throw Error(413, "too many parts in multipart body");
         }
         start = std::min(body.find_first_not_of(" \t", start), body.size()); // transport padding
         if (body.substr(start, 2) != "\r\n"sv) {

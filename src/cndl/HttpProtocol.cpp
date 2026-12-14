@@ -250,7 +250,7 @@ HttpProtocol::ConsumeResult HttpProtocol::onDataReceived(ByteView received) {
                         auto boundary = std::get<KV_Pair>(*bd_it).second;
                         processed_header.body_args = readMultipartBody(
                             std::string_view{reinterpret_cast<char*>(message.data()),
-                            message.size()}, boundary
+                            message.size()}, boundary, limits.max_multipart_parts
                         );
                     }
                 }

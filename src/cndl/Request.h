@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstddef>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -54,7 +55,9 @@ std::vector<FieldVal> extractFieldVals(std::string_view str, std::string_view de
 
 std::string url_unescape(std::string_view str);
 Request::Header::FieldMap parse_fields(std::string_view fields);
-Request::Header::BodyArgMap readMultipartBody(std::string_view body, std::string_view boundary);
+// more than max_parts parts: Error 413
+Request::Header::BodyArgMap readMultipartBody(std::string_view body, std::string_view boundary,
+                                              std::size_t max_parts = std::numeric_limits<std::size_t>::max());
 Request::Header parse_header(std::string_view request);
 
 }

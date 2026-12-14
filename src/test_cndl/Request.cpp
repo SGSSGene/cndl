@@ -216,6 +216,25 @@ TEST_CASE("backslashes in a multipart file name", "[Request]") {
     CHECK(args.find("f")->second.fields.find("filename")->second == R"(a\b)");
 }
 
+TEST_CASE("the number of parts of a multipart body is limited", "[Request]") {
+    auto body = [](int parts) {
+        std::string result;
+        for (int i{0}; i < parts; ++i) {
+            result += "--b\r\nContent-Disposition: form-data; name=\"p" + std::to_string(i) + "\"\r\n\r\nv\r\n";
+        }
+        return result + "--b--\r\n";
+    };
+    CHECK(cndl::readMultipartBody(body(3), "b", 3).size() == 3);
+    CHECK(cndl::readMultipartBody(body(0), "b", 0).empty());
+    try {
+        cndl::readMultipartBody(body(4), "b", 3);
+        FAIL("too many parts were accepted");
+    } catch (cndl::Error const& e) {
+        CHECK(e.code() == 413);
+    }
+    CHECK(cndl::readMultipartBody(body(2000), "b").size() == 2000); // unlimited by default
+}
+
 TEST_CASE("readMultipartBody", "[Request]") {
     auto body = "preamble\r\n"
                 "--XY\r\n"

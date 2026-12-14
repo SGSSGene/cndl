@@ -14,6 +14,9 @@ struct Limits {
     // character and overflows the stack for long input: keep this small
     std::size_t max_url_size       = 8 * 1024;
     std::size_t max_body_size      = 16 * 1024 * 1024; // Content-Length of a request (else 413); chunked bodies are not supported
+    // parts of a multipart/form-data body (else 413): each is parsed into maps and strings, which need a multiple of the
+    // part's size (about 700 bytes for the smallest), so max_body_size alone does not bound the memory
+    std::size_t max_multipart_parts = 1024;
     std::size_t max_message_size   = 16 * 1024 * 1024; // a (reassembled) websocket message (else closed with 1009)
     std::size_t max_read_per_event = 64 * 1024;        // read from one connection at a time, for fairness
     std::size_t max_queued_output  = 1024 * 1024;      // reading pauses while this much output is queued
