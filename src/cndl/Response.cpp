@@ -323,11 +323,25 @@ std::vector<std::byte> Response::serialize(bool with_body) const {
     // 1xx, 204 and 304 responses never carry a body (and must not announce one)
     bool const may_have_body = status_code >= 200 and status_code != 204 and status_code != 304;
 
+    auto is_field = [](std::string_view name, std::string_view lower_case) {
+        return std::ranges::equal(name, lower_case, [](char l, char r) {
+            return ::tolower(static_cast<unsigned char>(l)) == r;
+        });
+    };
+    // A Content-Length of the handler is sent as it is, except where it would be wrong: never on 1xx and 204 (RFC 9110,
+    // 8.6), and not if it differs from the body that follows (a keep-alive client would wait for the rest, or take the
+    // next response as body). A HEAD response (no body sent) keeps it, it tells the size of the GET response
+    bool const no_length = status_code < 200 or status_code == 204;
+    auto const body_length = std::to_string(message_body ? message_body->size() : 0);
+    bool const own_length = may_have_body and with_body
+                            and not (fields.count("Content-Length") == 1 and fields.find("Content-Length")->second == body_length);
+
     for (auto const& [name, val] : fields) {
-        if (not may_have_body and std::ranges::equal(name, "content-type"sv, [](char l, char r) {
-                return ::tolower(static_cast<unsigned char>(l)) == r;
-            })) {
+        if (not may_have_body and is_field(name, "content-type"sv)) {
             continue; // there is no content to describe (and 304 must not send representation metadata, RFC 9110 15.4.5)
+        }
+        if ((no_length or own_length) and is_field(name, "content-length"sv)) {
+            continue;
         }
         append_str(serialized, name);
         append_str(serialized, ": "sv);
@@ -344,10 +358,10 @@ std::vector<std::byte> Response::serialize(bool with_body) const {
         append_str(serialized, "\r\n"sv);
     }
 
-    if (may_have_body and fields.find("Content-Length") == fields.end()) {
+    if (may_have_body and (own_length or fields.find("Content-Length") == fields.end())) {
         // without a Content-Length a keep-alive client would wait for the body until the connection closes
         append_str(serialized, "Content-Length: "sv);
-        append_str(serialized, std::to_string(message_body ? message_body->size() : 0));
+        append_str(serialized, body_length);
         append_str(serialized, "\r\n"sv);
     }
     append_str(serialized, "\r\n"sv);

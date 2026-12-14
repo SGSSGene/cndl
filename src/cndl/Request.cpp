@@ -139,6 +139,14 @@ bool is_ctl(char c) {
     auto u = static_cast<unsigned char>(c);
     return (u < 0x20 and c != '\t') or u == 0x7f;
 }
+// uri-host [ ":" port ] (RFC 3986, 3.2.2): reg-name, IPv4 or a bracketed IP literal. Only the characters that may occur;
+// an empty Host is valid (a request target without authority)
+bool is_valid_host(std::string_view host) {
+    return std::ranges::all_of(host, [](char c) {
+        return (c >= '0' and c <= '9') or (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z')
+            or std::string_view{"-._~!$&'()*+,;=%:[]"}.find(c) != std::string_view::npos;
+    });
+}
 }
 
 Request::Header::FieldMap parse_fields(std::string_view fields) {
@@ -311,6 +319,9 @@ Request::Header parse_header(std::string_view request) {
     // a HTTP/1.1 request needs exactly one Host header (RFC 9112, 3.2)
     if (auto host_count = header.fields.count("host"); host_count > 1 or (host_count == 0 and version != "HTTP/1.0")) {
         throw Error(400, "missing or duplicate Host header");
+    }
+    if (auto host = header.fields.find("host"); host != header.fields.end() and not is_valid_host(host->second)) {
+        throw Error(400, "invalid Host header");
     }
 
     auto cookies = header.fields.equal_range("cookie");

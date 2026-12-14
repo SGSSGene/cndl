@@ -97,6 +97,45 @@ TEST_CASE("header names are case-insensitive", "[Response]") {
     CHECK(r.fields.contains("CONTENT-LENGTH"));
 }
 
+TEST_CASE("a Content-Length of the handler is sent only if it is right", "[Response]") {
+    auto length_fields = [](std::string const& s) {
+        std::size_t count{0};
+        for (auto pos = s.find("ontent-Length"); pos != std::string::npos; pos = s.find("ontent-Length", pos + 1)) {
+            ++count;
+        }
+        return count;
+    };
+    SECTION("a wrong one is replaced by the size of the body") {
+        cndl::Response r{std::string_view{"12345"}};
+        r.fields.emplace("Content-Length", "10");
+        auto s = serialize(r);
+        CHECK(s.find("Content-Length: 5\r\n") != std::string::npos);
+        CHECK(length_fields(s) == 1);
+    }
+    SECTION("several are replaced by one") {
+        cndl::Response r{std::string_view{"12345"}};
+        r.fields.emplace("Content-Length", "5");
+        r.fields.emplace("content-length", "5");
+        auto s = serialize(r);
+        CHECK(s.find("Content-Length: 5\r\n") != std::string::npos);
+        CHECK(length_fields(s) == 1);
+    }
+    SECTION("the response to HEAD keeps it, there is no body that could differ") {
+        cndl::Response r;
+        r.fields.emplace("Content-Length", "10");
+        CHECK(serialize(r, false).find("Content-Length: 10\r\n") != std::string::npos);
+    }
+    SECTION("none is sent with 1xx and 204, but a 304 may have one") {
+        for (int code : {101, 204, 304}) {
+            CAPTURE(code);
+            cndl::Response r;
+            r.status_code = code;
+            r.fields.emplace("Content-Length", "10");
+            CHECK(length_fields(serialize(r)) == (code == 304 ? 1u : 0u));
+        }
+    }
+}
+
 TEST_CASE("no body on responses that must not have one", "[Response]") {
     for (int code : {101, 204, 304}) {
         cndl::Response r{std::string_view{"body"}};

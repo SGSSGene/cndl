@@ -166,6 +166,25 @@ TEST_CASE("parse_header", "[Request]") {
     }
 }
 
+TEST_CASE("the Host header", "[Request]") {
+    auto error_code = [](std::string const& host) {
+        try {
+            cndl::parse_header("GET / HTTP/1.1\r\nHost: " + host + "\r\n");
+        } catch (cndl::Error const& e) {
+            return e.code();
+        }
+        return 0;
+    };
+    for (std::string valid : {"example.com", "localhost:8080", "127.0.0.1", "[::1]:8080", "a-b_c.d~e", "h%41", ""}) {
+        CAPTURE(valid);
+        CHECK(error_code(valid) == 0);
+    }
+    for (std::string invalid : {"bad host!", "a b", "a/b", "user@host", "host?x=1", "host#f", "a\\b", "h\"x"}) {
+        CAPTURE(invalid);
+        CHECK(error_code(invalid) == 400);
+    }
+}
+
 TEST_CASE("cookies", "[Request]") {
     auto cookies = [](std::string const& value) {
         return cndl::parse_header("GET / HTTP/1.1\r\nHost: h\r\nCookie: " + value + "\r\n").cookies;
