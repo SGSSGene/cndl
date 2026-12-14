@@ -211,6 +211,16 @@ TEST_CASE("the name of a multipart part is found independent of case", "[Request
     CHECK(args.contains("Field")); // the value keeps its case
 }
 
+TEST_CASE("the fields of a multipart part are found independent of case", "[Request]") {
+    auto args = cndl::readMultipartBody("--b\r\nContent-Disposition: form-data; name=\"f\"; FileName=\"a.txt\"\r\n"
+                                        "Content-Type: text/plain\r\n\r\nx\r\n--b--\r\n", "b");
+    REQUIRE(args.count("f") == 1);
+    auto const& fields = args.find("f")->second.fields;
+    CHECK(fields.find("Content-Type")->second == "text/plain");
+    CHECK(fields.find("filename")->second == "a.txt");
+    CHECK(fields.find("NAME")->second == "f");
+}
+
 TEST_CASE("backslashes in a multipart file name", "[Request]") {
     auto file_name = [](std::string const& quoted) {
         auto args = cndl::readMultipartBody("--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"" + quoted

@@ -44,7 +44,7 @@ struct Request {
         using HeaderFieldMap = std::unordered_multimap<std::string, std::string, CaseInsensitiveHash, CaseInsensitiveEqual>;
 
         struct BodyArg {
-            FieldMap fields;
+            HeaderFieldMap fields; // the parameters of Content-Disposition (name, filename) and the headers of the part
             std::vector<std::byte> content;
         };
         using BodyArgMap = std::unordered_multimap<std::string, BodyArg>;
